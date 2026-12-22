@@ -204,6 +204,10 @@ ACD_FIRMS=/etc/mcp-acd/firms.json
 ```
 
 - `node scripts/firm.mjs firms.json add "Firm name"` prints the firm's access code, once. Add the firm's ACD address after the name, and the code opens that ACD only. Add a number of days, and it ends by itself, for a trial. `until <id> <days|always>` extends it, `brand <id> logo.png #1a5276` puts the firm's logo and colour on its reports, and `remove <id>` cuts it off at once.
+- `block <id> DURAND LEFEBVRE` closes client files whose owner refused: the assistant can neither open them nor see them in the list. With an API user, engagements, contacts, documents, payroll and the firm's own invoices close too, since ACD does not always say which client they belong to. `unblock` reopens.
+- `only <id> mistral copilot` accepts these assistants and cuts the others off. It goes by the address the sign-in returns to, so a program on the user's own computer counts as `local`, whichever it is. `only <id> all` lifts it.
+- Payroll files are closed until you type `payroll <id> on`. `documents <id> off` closes the documents.
+- These rules apply from the next question. They do not take back what was already read.
 - Each person types the firm's code, the ACD address and an ACD access on the sign-in page. That access travels encrypted (AES-256-GCM) inside the assistant's token, and is never written to disk.
 - The server refuses private addresses and redirects, and only sends people back to known assistants.
 - The log says which firm connected, when, from which assistant and address, and how many calls it made each hour. It holds no question and no accounting data.

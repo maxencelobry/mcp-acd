@@ -10,7 +10,7 @@ import test, { after, before } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { fileName, hostedAccess, isPublicAddress, mayGoBackTo, newCode, newFirm, publicFetch, publicLookup, readFirms, readHostedConfig } from '../server/hosted.js';
+import { aiOf, fileName, hostedAccess, isPublicAddress, mayGoBackTo, newCode, newFirm, publicFetch, publicLookup, readFirms, readHostedConfig } from '../server/hosted.js';
 import { createHttpApp, sealer, sender } from '../server/http.js';
 import { createServer } from '../server/index.js';
 
@@ -240,7 +240,7 @@ test('the settings and the tokens: a weak secret is refused, a token serves one 
   assert.equal(readFirms('nowhere.json').byCode('x'), undefined);
   const s = sealer(SECRET), t = s.sign('refresh', { x: 1 }, 60);
   assert.equal(s.open('refresh', t).x, 1);
-  for (const bad of [t.slice(0, -4) + 'AAAA', 'A' + t.slice(1), '', undefined, 'x.y']) assert.equal(s.open('refresh', bad), null);
+  for (const bad of [t.slice(0, -4) + 'AAAA', (t[0] === 'A' ? 'B' : 'A') + t.slice(1), '', undefined, 'x.y']) assert.equal(s.open('refresh', bad), null);
   assert.equal(s.open('access', t), null);
   assert.equal(sealer('z'.repeat(48)).open('refresh', t), null);
   assert.equal(s.open('refresh', s.sign('refresh', {}, -5)), null);
@@ -387,4 +387,64 @@ test('the name of a file keeps its extension, and hides nothing', () => {
   assert.equal(fileName(`Point d’activité ${'x'.repeat(200)}.hta 2026.html`).slice(-5), '.html');
   assert.equal(fileName('fac\u202Elmth.exe'), 'fac_lmth.exe');
   assert.doesNotThrow(() => encodeURIComponent(fileName('a\ud800.html')));
+});
+
+test('a client file the firm closed is neither opened nor listed, however it is asked for', async () => {
+  const opened = [], acd = async (u, { method, body }) => {
+    const p = new URL(u).pathname;
+    if (p.endsWith('/authentification')) return answer({ UUID: 'u' });
+    if (p.endsWith('/sessions/dossier') && method === 'POST') { opened.push(JSON.parse(body)); return answer({ Code: JSON.parse(body) === 'ALIAS' ? 'SECRET' : JSON.parse(body) }); }
+    if (p.endsWith('/sessions/dossier')) return answer({ Code: 'OPEN' });
+    if (/v2\/dossiers/.test(p)) return answer({ Resultats: [{ Code: 'OPEN', Nom: 'Ouvert' }, { Code: 'SECRET', Nom: 'Refuse' }], Pagination: { Total: 2 } });
+    return answer([{ DateDebut: '2026-01-01', DateFin: '2026-12-31', Code: 'X' }]);
+  };
+  const firm = { id: 'f', blocked: ['SECRET'] }, list = join(dir, 'closed.json');
+  await writeFile(list, JSON.stringify([firm]));
+  const access = hostedAccess({ firms: readFirms(list) }, { send: acd }), of = more => access.acd({ firm: 'f', url: 'https://a.test/cnx', user: 'u', password: 'p', ...more }, 'https://x.test'), c = of();
+  const { clientFiles } = await import('../server/accounting.js');
+  assert.deepEqual((await clientFiles(c)).files.map(f => f.code), ['OPEN']);
+  assert.equal((await clientFiles(c, 'Refuse')).total, 0);
+  for (const dossier of ['SECRET', 'secret', ' Secret ', 'SEC\u200BRET', 'ALIAS']) await assert.rejects(c.call('GET /v1/compta/exercices', { dossier }), /closed/, dossier);
+  assert.deepEqual(opened, ['ALIAS'], 'the others never reach ACD');
+  assert.equal((await c.call('GET /v1/compta/exercices', { dossier: 'OPEN' })).length, 1);
+  await assert.rejects(c.call('GET /v1/dossiers/{code}', { params: { code: 'secret' } }), /closed/);
+  await assert.rejects(c.call('GET /v1/compta/tiers', { dossier: 'OPEN', query: { codeDossier: 'SECRET' } }), /closed/);
+  // Asked by a number, ACD would not say whose they are.
+  for (const op of ['POST /v1/factures', 'POST /v1/missions/filtrer', 'POST /v1/correspondants/filtrer', 'GET /v1/ged/documents/{id}', 'GET /v1/panieres/documents', 'GET /v1/Paie/FichiersDsn/{id}']) { await assert.rejects(c.call(op, { dossier: 'OPEN', params: { id: 1 } }), /closed/, op); assert.equal(c.allows(op), false); }
+  // With a key for another file, everything is that file's: nothing to fear from a number.
+  assert.equal((await of({ user: undefined, password: undefined, key: 'k' }).call('GET /v1/ged/arborescence')).length, 1);
+  // Closed or reopened, it counts for the next question.
+  await writeFile(list, JSON.stringify([{ ...firm, blocked: ['OPEN'] }]));
+  await assert.rejects(c.call('GET /v1/compta/exercices', { dossier: 'OPEN' }), /closed/);
+  assert.equal((await c.call('GET /v1/compta/exercices', { dossier: 'SECRET' })).length, 1);
+});
+
+test('a key for a closed client file opens nothing', async () => {
+  const s = [], list = join(dir, 'closed-key.json'), code = newCode();
+  await writeFile(list, JSON.stringify([{ ...newFirm('F', code), blocked: ['D'] }]));
+  const access = hostedAccess({ firms: readFirms(list) }, { send: async u => { s.push(new URL(u).pathname); return answer({ Code: 'D', Nom: 'X' }); } });
+  await assert.rejects(access.enter({ code, url: 'https://a.test/cnx', way: 'key', key: 'k' }, BACK), /fermé ce dossier/);
+  assert.deepEqual([...new Set(s)], ['/cnx/api/v1/sessions/dossier']);
+});
+
+test('payroll files are closed until the firm asks, documents are not', async () => {
+  const list = join(dir, 'payroll.json'), firm = { id: 'f' };
+  await writeFile(list, JSON.stringify([firm]));
+  const c = hostedAccess({ firms: readFirms(list) }, { send: async () => answer({ Code: 'D' }) }).acd({ firm: 'f', url: 'https://a.test/cnx', key: 'k' }, 'https://x.test');
+  await assert.rejects(c.call('POST /v1/Paie/FichiersDsn', {}), /payroll files/);
+  assert.deepEqual([c.allows('GET /v1/Paie/Etablissements'), c.allows('GET /v1/ged/arborescence')], [false, true]);
+  await writeFile(list, JSON.stringify([{ ...firm, payroll: true, documents: false }]));
+  assert.deepEqual([c.allows('GET /v1/Paie/Etablissements'), c.allows('GET /v1/ged/arborescence')], [true, false]);
+});
+
+test('a firm that accepts Mistral only: the others cannot sign in, and those already in are cut off', async () => {
+  assert.deepEqual([BACK, 'https://chatgpt.com/connector/oauth/x', 'https://callback.mistral.ai/v1/x', 'https://global.consent.azure-apim.net/redirect/x', 'http://localhost:1/callback'].map(aiOf), ['claude', 'chatgpt', 'mistral', 'copilot', 'local']);
+  const t = await tokensFor(A);
+  await (await connect(t.access_token)).close();
+  await writeFile(file, JSON.stringify([{ ...a, only: ['mistral'] }, b]));
+  await assert.rejects(connect(t.access_token));
+  assert.match(await (await approve(await register(), A, '9.3.3.3')).text(), /n’a pas autorisé Claude\. Il accepte seulement\s: Mistral/);
+  await writeFile(file, JSON.stringify([{ ...a, only: ['claude'] }, b]));
+  await (await connect(t.access_token)).close();
+  await writeFile(file, JSON.stringify([a, b]));
 });

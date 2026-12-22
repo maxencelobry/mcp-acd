@@ -179,7 +179,7 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
     attempts.set(from, mine);
     mine.n++;
     let grant;
-    try { grant = await door.enter(body); } catch (e) { return html(res, 401, consent(body.request, e instanceof AcdError ? e.message : 'Error', body)); }
+    try { grant = await door.enter(body, r.redirectUri); } catch (e) { return html(res, 401, consent(body.request, e instanceof AcdError ? e.message : 'Error', body)); }
     mine.n--; // a success is no failure, and does not wipe the failures before it either
     door.entered?.(grant, r.client, req.ip);
     const to = new URL(r.redirectUri);

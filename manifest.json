@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "mcp-acd",
   "display_name": "ACD i-Suite Expert (unofficial)",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Analyse, review and keep ACD (i-Suite Expert) accounting files from Claude. Unofficial.",
   "long_description": "Financial analysis, file review, portfolio scan, client reports, ledgers, VAT, FEC and, if you allow it, booking entries. Runs on your computer. What the assistant reads is sent to its provider with your account. Independent project, not affiliated with ACD.",
   "author": {
@@ -30,7 +30,9 @@
         "ACD_USER": "${user_config.user}",
         "ACD_PASSWORD": "${user_config.password}",
         "ACD_WRITE": "${user_config.write}",
-        "ACD_FOLDER": "${user_config.folder}"
+        "ACD_FOLDER": "${user_config.folder}",
+        "ACD_BLOCKED": "${user_config.blocked}",
+        "ACD_CLOSED": "${user_config.closed}"
       }
     }
   },
@@ -72,6 +74,18 @@
       "type": "directory",
       "title": "Exchange folder",
       "description": "The only folder files are read from and saved to: reports, FEC, documents.",
+      "required": false
+    },
+    "blocked": {
+      "type": "string",
+      "title": "Client files closed to the assistant",
+      "description": "Codes of the clients who refused, separated by commas. The assistant can neither open them nor see them in the list.",
+      "required": false
+    },
+    "closed": {
+      "type": "string",
+      "title": "Parts closed to the assistant",
+      "description": "payroll, documents, or both separated by a comma.",
       "required": false
     }
   },

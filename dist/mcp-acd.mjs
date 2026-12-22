@@ -41379,11 +41379,11 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
 
 // node_modules/zod/v4/core/doc.js
 var Doc = class {
-  constructor(args = [], closed = {}) {
+  constructor(args = [], closed2 = {}) {
     this.content = [];
     this.indent = 0;
     this.args = args;
-    this.closed = closed;
+    this.closed = closed2;
   }
   // the compiler catches a child's throw and keeps writing into this doc, so the indent has to unwind with it
   indented(fn) {
@@ -64923,7 +64923,7 @@ function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promis
   const mustName = (operation, dossier2) => {
     if (!config2.key && !dossier2 && !WHOLE_FIRM.test(operation)) throw new AcdError('Which client file? Give its code in "dossier", or look it up with list_client_files.');
   };
-  const call = (operation, { dossier: dossier2, params, query, body, form, raw, task } = {}) => {
+  const call = (operation, { dossier: dossier2, params, query, body, form, raw, task, mayOpen } = {}) => {
     const known = Object.hasOwn(CATALOG, operation) && CATALOG[operation];
     if (!known) throw new AcdError(`Not an operation this server may call: ${operation}`);
     if (known.write && !config2.write) throw new AcdError('Writing is switched off. Turn on "Allow writing" in the settings (ACD_WRITE=true), then restart.');
@@ -64951,6 +64951,10 @@ function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promis
               continue;
             }
             if (s.status !== 200) throw new AcdError(`Client file "${dossier2}" was not found, or this access cannot see it.`);
+            if (mayOpen && s.data?.Code && !mayOpen(s.data.Code)) {
+              uuid3 = null;
+              throw new AcdError("The firm has closed this client file to assistants.");
+            }
             current = dossier2;
           }
         }
@@ -65238,6 +65242,52 @@ async function clientFiles(acd, search = "", limit = 50) {
   });
   return { total: seen.length, files: seen.slice(0, limit), ...seen.length > limit ? { note: `First ${limit} only: narrow the search.` } : {} };
 }
+
+// server/rules.js
+var sameCode = (code) => String(code ?? "").normalize("NFKC").replace(/[\s\p{C}]/gu, "").toUpperCase();
+var PAYROLL = / \/v\d\/Paie\//i;
+var DOCUMENTS = / \/v\d\/(ged|panieres)\//i;
+var LISTS = / \/v\d\/dossiers(\/filtrer)?$/;
+var SAFE = / \/v\d\/(compta\/|dossiers(\/|$)|exercices(\/|$)|utilisateurs$|sessions\/dossier$|cabinets$|collaborateurs$|activites$|formes_juridiques$|genres$|titres$|prestations$|relations\/types$|plannings\/feries\/)/;
+var closed = (what) => Object.assign(new AcdError(`The firm has closed ${what} to assistants. Do not look for it another way: say so, and that it can be read in ACD.`), { closed: true });
+var strings = (v, depth = 0) => typeof v === "string" || typeof v === "number" ? [v] : v && typeof v === "object" && depth < 4 ? Object.values(v).flatMap((x) => strings(x, depth + 1)) : [];
+var readRules = ({ blocked = [], payroll = true, documents = true } = {}) => ({ blocked: new Set(blocked.map(sameCode).filter(Boolean)), payroll, documents });
+function withRules(acd, rulesOf) {
+  const refusal = (operation) => {
+    const r = rulesOf();
+    if (!r.payroll && PAYROLL.test(operation)) return closed("the payroll files");
+    if (!r.documents && DOCUMENTS.test(operation)) return closed("the documents");
+    return r.blocked.size && !acd.singleFile && !SAFE.test(operation) ? closed("this part of ACD, because some client files are closed") : null;
+  };
+  let own2;
+  const call = async (operation, options = {}) => {
+    const no = refusal(operation), { blocked } = rulesOf();
+    if (no) throw no;
+    if (!blocked.size) return acd.call(operation, options);
+    const isClosed = (code) => blocked.has(sameCode(code));
+    if (acd.singleFile) {
+      own2 ??= sameCode((await acd.call("GET /v1/sessions/dossier", { task: options.task }))?.Code);
+      if (!own2 || blocked.has(own2)) throw closed("this client file");
+    }
+    const books = / \/v\d\/compta\//.test(operation), byName = Object.entries(options.query ?? {}).filter(([k]) => /dossier/i.test(k)).map(([, v]) => v);
+    const named = [options.dossier, ...books ? strings(byName) : strings([options.params, options.query, options.body])];
+    if (!LISTS.test(operation) && named.some(isClosed)) throw closed("this client file");
+    const answer = await acd.call(operation, { ...options, mayOpen: (code) => !isClosed(code) });
+    if (!/ \/v\d\/dossiers/.test(operation)) return answer;
+    const about = (x) => [x?.Code, x?.CodeDossier].some((c) => c && isClosed(c)), keep = (list) => list.filter((x) => !about(x));
+    if (Array.isArray(answer)) return keep(answer);
+    if (Array.isArray(answer?.Resultats)) return { ...answer, Resultats: keep(answer.Resultats) };
+    if (about(answer)) throw closed("this client file");
+    return answer;
+  };
+  return { ...acd, call, allows: (operation) => Object.hasOwn(CATALOG, operation) && !refusal(operation) };
+}
+var rulesFromSettings = (env = process.env) => {
+  const words = (v) => v && !/^\$\{.*\}$/.test(v.trim()) ? v.split(/[,;]/).map((x) => x.trim()).filter(Boolean) : [], shut = words(env.ACD_CLOSED).map((x) => x.toLowerCase());
+  const wrong = shut.find((x) => !["payroll", "documents"].includes(x));
+  if (wrong) throw new AcdError(`ACD_CLOSED takes "payroll" and "documents", not "${wrong}".`);
+  return readRules({ blocked: words(env.ACD_BLOCKED), payroll: !shut.includes("payroll"), ...shut.includes("documents") ? { documents: false } : {} });
+};
 
 // server/analysis.js
 var lighten = (operation, data) => {
@@ -65648,6 +65698,8 @@ var placeOf = (url2) => {
 var today2 = () => (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
 var over = (firm) => Boolean(firm.until) && firm.until < today2();
 var maySee = (firm, url2) => !firm.acd || firm.acd === placeOf(url2);
+var rulesOfFirm = (f) => readRules({ blocked: f?.blocked, payroll: Boolean(f?.payroll), documents: f?.documents });
+var mayUse = (firm, ai) => !firm.only?.length || firm.only.includes(ai);
 function readFirms(file2) {
   let stamp = null, firms = [], said = false;
   const list = () => {
@@ -65666,7 +65718,7 @@ function readFirms(file2) {
     }
     return firms;
   };
-  return { byCode: (code) => list().find((f) => f.code === codeHash(code)), active: (id, url2) => list().some((f) => f.id === id && !over(f) && (url2 === void 0 || maySee(f, url2))), brand: (id) => list().find((f) => f.id === id)?.brand };
+  return { byCode: (code) => list().find((f) => f.code === codeHash(code)), active: (id, url2, ai) => list().some((f) => f.id === id && !over(f) && (url2 === void 0 || maySee(f, url2)) && mayUse(f, ai)), brand: (id) => list().find((f) => f.id === id)?.brand, rules: (id) => rulesOfFirm(list().find((f) => f.id === id)) };
 }
 var BACK = [
   /^https:\/\/claude\.(ai|com)\/api\/mcp\/auth_callback$/,
@@ -65682,6 +65734,15 @@ var BACK = [
   // a program on the user's own computer
 ];
 var mayGoBackTo = (uri) => BACK.some((r) => r.test(uri));
+var AIS = { claude: "Claude", chatgpt: "ChatGPT", mistral: "Mistral", copilot: "Copilot", local: "un logiciel install\xE9 sur l\u2019ordinateur" };
+var aiOf = (uri) => {
+  try {
+    const h = new URL(uri).host;
+    return /^claude\.(ai|com)$/.test(h) ? "claude" : h === "chatgpt.com" ? "chatgpt" : /\.mistral\.ai$/.test(h) ? "mistral" : h === "global.consent.azure-apim.net" ? "copilot" : "local";
+  } catch {
+    return "local";
+  }
+};
 function readHostedConfig(env = process.env) {
   const secret = env.ACD_SECRET?.trim() ?? "";
   if (secret.length < 43) throw new AcdError("ACD_SECRET must be a random secret of at least 43 characters: openssl rand -base64 48");
@@ -65695,14 +65756,15 @@ function readHostedConfig(env = process.env) {
   if (!env.ACD_FIRMS) throw new AcdError("ACD_FIRMS is missing: the file that lists the firms, made by scripts/firm.mjs");
   return { secret, publicUrl: url2.origin, firms: readFirms(env.ACD_FIRMS), demo: env.ACD_DEMO_URL || "", host: env.HOST || "127.0.0.1", port: Number(env.PORT) || 3e3 };
 }
-var inFrench = (m) => /must include the connection|address is not valid|must start with https/.test(m) ? "Cette adresse n\u2019est pas compl\xE8te. Ouvrez votre ACD dans le navigateur et copiez toute l\u2019adresse de la page, par exemple https://isuite.votre-cabinet.fr/cnx1225" : /No access given/.test(m) ? "Il manque l\u2019identifiant ou son mot de passe. Si vous avez une cl\xE9 API, choisissez \xAB Un seul dossier \xBB et collez-la dans le champ \xAB Cl\xE9 API \xBB." : /No key given/.test(m) ? "Il manque la cl\xE9 API." : /refuses this API key|does not open this operation/.test(m) ? "ACD refuse cette cl\xE9 API. Copiez-la en entier, ou cr\xE9ez-en une autre." : /refuses this login/.test(m) ? "ACD refuse cet identifiant ou ce mot de passe. Attention, ACD bloque l\u2019utilisateur dix minutes apr\xE8s cinq erreurs." : "ACD ne r\xE9pond pas \xE0 cette adresse. V\xE9rifiez-la, et que votre ACD s\u2019ouvre bien depuis l\u2019ext\xE9rieur du cabinet.";
+var inFrench = (m) => /must include the connection|address is not valid|must start with https/.test(m) ? "Cette adresse n\u2019est pas compl\xE8te. Ouvrez votre ACD dans le navigateur et copiez toute l\u2019adresse de la page, par exemple https://isuite.votre-cabinet.fr/cnx1225" : /No access given/.test(m) ? "Il manque l\u2019identifiant ou son mot de passe. Si vous avez une cl\xE9 API, choisissez \xAB Un seul dossier \xBB et collez-la dans le champ \xAB Cl\xE9 API \xBB." : /No key given/.test(m) ? "Il manque la cl\xE9 API." : /refuses this API key|does not open this operation/.test(m) ? "ACD refuse cette cl\xE9 API. Copiez-la en entier, ou cr\xE9ez-en une autre." : /has closed/.test(m) ? "Votre cabinet a ferm\xE9 ce dossier \xE0 l\u2019IA." : /refuses this login/.test(m) ? "ACD refuse cet identifiant ou ce mot de passe. Attention, ACD bloque l\u2019utilisateur dix minutes apr\xE8s cinq erreurs." : "ACD ne r\xE9pond pas \xE0 cette adresse. V\xE9rifiez-la, et que votre ACD s\u2019ouvre bien depuis l\u2019ext\xE9rieur du cabinet.";
 var fileName = (name) => {
   const s = String(name).replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, "_"), ext = /\.[a-z0-9]{1,5}$/i.exec(s)?.[0] ?? "";
   return (s.slice(0, s.length - ext.length).slice(0, 110) + ext).toWellFormed();
 };
 function hostedAccess({ firms, demo }, { send = publicFetch, patience = 25e3, deadline = 18e4, queue = 3e4, log = console.log } = {}) {
   const DEMO = { firm: "demo", url: demo, user: "demo", password: "demo" };
-  const active = (id, url2) => id === "demo" ? Boolean(demo) && (url2 === void 0 || url2 === demo) : firms.active(id, url2);
+  const active = (id, url2, ai) => id === "demo" ? Boolean(demo) && (url2 === void 0 || url2 === demo) : firms.active(id, url2, ai);
+  const connect = (grant) => withRules(createClient({ ...readConfig(settings(grant)), write: false, folder: "" }, { fetch: send }), () => firms.rules?.(grant.firm) ?? readRules({ payroll: false }));
   const say = (firm, event) => log(`firm=${firm} ${event}`);
   const clients = /* @__PURE__ */ new Map(), files = /* @__PURE__ */ new Map(), calls = /* @__PURE__ */ new Map(), inside = /* @__PURE__ */ new Map(), used = /* @__PURE__ */ new Map(), readFor = /* @__PURE__ */ new Map(), waiting = /* @__PURE__ */ new Map();
   let hour = Math.floor(Date.now() / (60 * MINUTE));
@@ -65789,19 +65851,21 @@ function hostedAccess({ firms, demo }, { send = publicFetch, patience = 25e3, de
     demo: Boolean(demo),
     mayGoBackTo,
     /** Checks what was typed on the page, and gives what the encrypted tokens will carry. */
-    async enter(body) {
+    async enter(body, back) {
       if (body.demo && demo) return DEMO;
       const firm = firms.byCode(body.code);
       if (!firm) throw new AcdError("Ce code d\u2019acc\xE8s n\u2019est pas reconnu.");
       if (over(firm)) throw new AcdError(`Ce code d\u2019acc\xE8s s\u2019est termin\xE9 le ${firm.until.split("-").reverse().join("/")}. \xC9crivez-nous pour continuer.`);
+      const ai = aiOf(back);
+      if (!mayUse(firm, ai)) throw new AcdError(`Votre cabinet n\u2019a pas autoris\xE9 ${AIS[ai]}. Il accepte seulement : ${firm.only.map((x) => AIS[x]).join(", ")}.`);
       const text2 = (k) => String(body[k] ?? "").trim().slice(0, 500), byKey = body.way !== "user";
-      const grant = { firm: firm.id, url: text2("url"), ...byKey ? { key: text2("key") } : { user: text2("user"), password: String(body.password ?? "").slice(0, 500) } };
+      const grant = { firm: firm.id, ai, url: text2("url"), ...byKey ? { key: text2("key") } : { user: text2("user"), password: String(body.password ?? "").slice(0, 500) } };
       if (!maySee(firm, grant.url) && placeOf(grant.url)) throw new AcdError("Ce code est r\xE9serv\xE9 \xE0 l\u2019adresse ACD de votre cabinet. V\xE9rifiez l\u2019adresse, ou \xE9crivez-nous si elle a chang\xE9.");
       const t = tooOften(firm.id) ? null : task(firm.id, patience);
       if (!t) throw new AcdError("Trop de demandes en m\xEAme temps. R\xE9essayez dans un instant.");
       try {
         if (byKey && !grant.key) throw new AcdError("No key given");
-        const acd = createClient(readConfig(settings(grant)), { fetch: send });
+        const acd = connect(grant);
         const late2 = new Promise((_, no) => t.signal.addEventListener("abort", () => no(new AcdError("late"))));
         late2.catch(() => {
         });
@@ -65813,16 +65877,16 @@ function hostedAccess({ firms, demo }, { send = publicFetch, patience = 25e3, de
       }
       return grant;
     },
-    active: (grant) => Boolean(grant?.firm) && active(grant.firm, grant.url),
+    active: (grant) => Boolean(grant?.firm) && active(grant.firm, grant.url, grant.ai),
     /** One line in the technical log when a firm connects: which one, from which assistant and address. No books in it. */
     entered: (grant, client, ip) => say(grant.firm, `connected with="${String(client).replace(/[^\p{L}\p{N} .()-]/gu, "").slice(0, 40)}" access=${grant.key ? "key" : "user"} ip=${ip}`),
     /** One client per access, kept while it is used, so that its calls to ACD still leave one at a time. */
     acd(grant, publicUrl, t) {
-      const id = sha(JSON.stringify([grant.firm, grant.url, grant.key, grant.user, grant.password]));
+      const id = sha(JSON.stringify([grant.firm, grant.ai, grant.url, grant.key, grant.user, grant.password]));
       let c = clients.get(id);
       if (!c) {
         if (clients.size >= 500) clients.delete(clients.keys().next().value);
-        const acd = createClient({ ...readConfig(settings(grant)), write: false, folder: "" }, { fetch: send });
+        const acd = connect(grant);
         clients.set(id, c = { acd: { ...acd, readOnly: true, get firm() {
           return firms.brand?.(grant.firm);
         }, keepFile: (name, bytes) => {
@@ -65835,7 +65899,7 @@ function hostedAccess({ firms, demo }, { send = publicFetch, patience = 25e3, de
           }
           if (own2 > 30 * MB || total > 80 * MB) throw new AcdError("Too many files are waiting to be downloaded. Try again in a few minutes.");
           const key = randomBytes(24).toString("base64url");
-          files.set(key, { firm: grant.firm, url: grant.url, name: fileName(name), bytes, size, until: Date.now() + 15 * MINUTE });
+          files.set(key, { firm: grant.firm, ai: grant.ai, url: grant.url, name: fileName(name), bytes, size, until: Date.now() + 15 * MINUTE });
           return { download: `${publicUrl}/files/${key}`, linkWorksFor: "15 minutes" };
         } } });
       }
@@ -65850,7 +65914,7 @@ function hostedAccess({ firms, demo }, { send = publicFetch, patience = 25e3, de
     },
     file: async (key) => {
       const f = files.get(key);
-      if (!f || f.until < Date.now() || !active(f.firm, f.url)) throw new AcdError("expired");
+      if (!f || f.until < Date.now() || !active(f.firm, f.url, f.ai)) throw new AcdError("expired");
       return f;
     }
   };
@@ -69787,7 +69851,7 @@ var page = (title, body) => `<!doctype html><html lang="fr"><head><meta charset=
 var signIn = ({ request, client, redirect: redirect2, error: error62, typed = {}, demo }) => {
   const user = typed.way !== "key", local = /^(localhost|127\.|\[::1\])/.test(redirect2 ?? "");
   return page("Connecter votre ACD", `<div class="l duo axe in"><div><h1>Connecter ${esc2(client)} \xE0 votre ACD</h1><p class="intro">Trois informations, une seule fois. Ensuite, vous posez vos questions dans votre IA.</p>
-<ul class="oui"><li>Lecture seule : rien ne peut \xEAtre modifi\xE9 dans votre comptabilit\xE9.</li><li>Votre cl\xE9 n\u2019est pas enregistr\xE9e sur notre serveur.</li><li>Ce que l\u2019IA lit est transmis \xE0 son \xE9diteur, sous votre compte.</li></ul></div>
+<ul class="oui"><li>Lecture seule : rien ne peut \xEAtre modifi\xE9 dans votre comptabilit\xE9.</li><li>Votre cl\xE9 n\u2019est pas enregistr\xE9e sur notre serveur.</li><li>Les fichiers de paie et les dossiers que votre cabinet a ferm\xE9s restent hors de port\xE9e de l\u2019IA.</li><li>Ce que l\u2019IA lit est transmis \xE0 son \xE9diteur, sous votre compte.</li></ul></div>
 <div><form class="card" method="post" action="/approve"><div class="titre"><b>Votre acc\xE8s</b><span>Connexion chiffr\xE9e</span></div><div class="dans">${error62 ? `<p class="bad" role="alert">${esc2(error62)}</p>` : ""}<input type="hidden" name="request" value="${esc2(request)}">
 <div class="f"><label for="code">Code d\u2019acc\xE8s du cabinet</label><input id="code" name="code" type="text" value="${esc2(typed.code)}" placeholder="ABCDE-FGHJK-MNPQR" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="code-h" required${typed.code ? "" : " autofocus"}><p class="h" id="code-h">Remis \xE0 votre cabinet \xE0 l\u2019ouverture du service.</p></div>
 <div class="f"><label for="url">Adresse de votre ACD</label><input id="url" name="url" type="text" inputmode="url" value="${esc2(typed.url)}" placeholder="https://isuite.votre-cabinet.fr/cnx1225" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="url-h" required><p class="h" id="url-h">Ouvrez ACD dans votre navigateur et copiez toute l\u2019adresse de la page.</p></div>
@@ -69816,7 +69880,9 @@ ${row("1. Trouver l\u2019adresse", `<p>Dans Dia Client, ouvrez le menu Accueil, 
 ${row("2. Cr\xE9er l\u2019utilisateur API", `<p><b>\xC0 v\xE9rifier d\u2019abord.</b> D\xE8s qu\u2019un utilisateur API existe, les comptes des collaborateurs ne peuvent plus servir \xE0 l\u2019API. Ils continuent de marcher dans ACD. Si un autre logiciel lit votre ACD avec le compte d\u2019un collaborateur, pr\xE9venez son \xE9diteur avant.</p>${steps("Ouvrez le menu Administration, Outils i-Suite Expert, Gestion des Acc\xE8s API.", "Cochez \xAB Oui \xBB pour activer la s\xE9curisation de l\u2019acc\xE8s aux API.", "Cr\xE9ez un utilisateur API et donnez-lui un code, un libell\xE9 et un mot de passe. Par exemple, code IA et libell\xE9 Connecteur IA.", "Limitez les cabinets et les dossiers qu\u2019il peut ouvrir. Pour un essai, un seul dossier suffit.")}<p style="margin-top:20px">Le code est l\u2019identifiant \xE0 saisir sur notre page. Le m\xEAme \xE9cran propose de migrer des collaborateurs en acc\xE8s API : n\u2019y touchez pas pour cela, cette action est irr\xE9versible.</p>`)}
 ${row("3. Connecter", `${steps("Dans votre IA, lancez la connexion. Notre page s\u2019ouvre.", "Collez l\u2019adresse, choisissez \xAB Tout votre ACD \xBB, puis saisissez le code et le mot de passe de l\u2019utilisateur API.", "Demandez \xE0 votre IA : \xAB Liste mes dossiers. \xBB")}<p style="margin-top:20px"><a href="/">Ajouter le connecteur \xE0 votre IA</a></p>`)}
 <section class="duo" id="cle"><h2>Pour un seul dossier</h2><div><p>Une cl\xE9 API suffit, sans rien changer aux acc\xE8s du cabinet. Il faut i-Suite Expert 25.29 ou plus r\xE9cent.</p>${steps("Ouvrez le portail client du dossier.", "Cliquez sur l\u2019ic\xF4ne du profil, puis sur \xAB Mes cl\xE9s API \xBB.", "Cr\xE9ez une cl\xE9, donnez-lui un nom et une dur\xE9e, et copiez-la tout de suite : ACD ne l\u2019affiche qu\u2019une fois.")}<p style="margin-top:20px">Sur notre page, choisissez \xAB Un seul dossier \xBB et collez-la.</p></div></section>
-${row("Si \xE7a bloque", `<ul><li><b>\xAB Identifiant refus\xE9 \xBB.</b> V\xE9rifiez le code et le mot de passe. Apr\xE8s cinq erreurs, ACD bloque l\u2019utilisateur dix minutes.</li><li><b>\xAB ACD ne r\xE9pond pas \xBB.</b> Essayez l\u2019adresse depuis un t\xE9l\xE9phone, hors du wifi du cabinet. Si la page ne s\u2019ouvre pas, votre i-Suite n\u2019est joignable que de l\u2019int\xE9rieur.</li><li><b>Un dossier manque.</b> V\xE9rifiez les droits de l\u2019utilisateur API et le partage du dossier.</li></ul>`)}
+${row("Si un client refuse l\u2019IA", `<p>Envoyez-nous le code de son dossier dans ACD. L\u2019IA ne peut alors ni l\u2019ouvrir, ni le voir dans la liste de vos dossiers, pour tout le cabinet.</p><p>Fermez-le aussi dans ACD, sur l\u2019\xE9cran o\xF9 vous avez cr\xE9\xE9 l\u2019utilisateur API : le dossier est alors ferm\xE9 des deux c\xF4t\xE9s.</p><p>Vous pouvez de la m\xEAme fa\xE7on n\u2019accepter que certaines IA, ouvrir les fichiers de paie, qui sont ferm\xE9s au d\xE9part, ou fermer les documents. <a href="${CONTACT}">Demandez le r\xE9glage</a>.</p>`)}
+<section class="duo" id="clients"><h2>Pr\xE9venir vos clients</h2><div><p>Voici un texte \xE0 adapter \xE0 votre lettre de mission et \xE0 relire avec votre conseil. Il ne remplace pas vos obligations d\u2019information.</p><p style="padding:20px 24px;border:1px solid #DEDEDA;border-radius:12px;background:#fff">Pour certains travaux de lecture et de contr\xF4le, notre cabinet utilise un assistant d\u2019intelligence artificielle, [nom de l\u2019IA], \xE9dit\xE9 par [\xE9diteur]. Il peut consulter la comptabilit\xE9 de votre dossier, sans pouvoir la modifier. Ce qu\u2019il lit est transmis \xE0 cet \xE9diteur, qui le traite et le conserve selon nos conditions avec lui. Ses r\xE9ponses sont v\xE9rifi\xE9es par un collaborateur du cabinet. Si vous ne souhaitez pas que votre dossier soit consult\xE9 de cette fa\xE7on, dites-le-nous : nous le fermerons \xE0 cet outil, sans cons\xE9quence sur notre mission.</p></div></section>
+${row("Si \xE7a bloque", `<ul><li><b>\xAB Identifiant refus\xE9 \xBB.</b> V\xE9rifiez le code et le mot de passe. Apr\xE8s cinq erreurs, ACD bloque l\u2019utilisateur dix minutes.</li><li><b>\xAB ACD ne r\xE9pond pas \xBB.</b> Essayez l\u2019adresse depuis un t\xE9l\xE9phone, hors du wifi du cabinet. Si la page ne s\u2019ouvre pas, votre i-Suite n\u2019est joignable que de l\u2019int\xE9rieur.</li><li><b>Un dossier manque.</b> V\xE9rifiez les droits de l\u2019utilisateur API et le partage du dossier. Votre cabinet l\u2019a peut-\xEAtre aussi ferm\xE9 \xE0 l\u2019IA.</li></ul>`)}
 ${row("Couper l\u2019acc\xE8s", `<p>Dans le m\xEAme \xE9cran d\u2019ACD, supprimez l\u2019utilisateur API, ou la cl\xE9 dans \xAB Mes cl\xE9s API \xBB. L\u2019acc\xE8s s\u2019arr\xEAte aussit\xF4t.</p>`)}</div>`);
 var demoPage = (url2) => page("Essayer la d\xE9mo", `<div class="l"><div class="duo axe in"><div><h1>Essayez sur un cabinet invent\xE9</h1><p class="intro">Aucun code, aucun ACD, aucune inscription chez nous. Les soci\xE9t\xE9s et les chiffres sont faux, les r\xE9ponses sont calcul\xE9es pour de vrai.</p></div>
 <div><div class="card"><div class="titre"><b>Avec Claude</b><span>Une minute</span></div><div class="dans">${steps("Cliquez sur le bouton. Claude s\u2019ouvre avec tout d\xE9j\xE0 rempli.", "Cliquez sur \xAB Ajouter \xBB, puis sur \xAB Connecter \xBB.", "En bas de la page qui s\u2019ouvre, cliquez sur \xAB Ouvrir la d\xE9mo \xBB.")}<a class="b" style="margin-top:26px" href="${esc2(claudeLink(url2))}">Ajouter \xE0 Claude</a></div></div></div></div>
@@ -69832,8 +69898,9 @@ var DEMO_QUESTIONS = [
 ];
 var privacy = () => page("Vos donn\xE9es", `<div class="l"><div class="in" style="max-width:760px"><h1>Vos donn\xE9es</h1><p class="intro">Ces conditions couvrent le connecteur en ligne. Elles valent contrat de sous-traitance au sens de l\u2019article 28 du RGPD.</p></div>
 ${row("Qui fait quoi", `<p>Votre cabinet d\xE9cide des dossiers \xE0 ouvrir et des questions \xE0 poser. Maxence Lobry EI (SIRET 942 130 162 00020, 2 square Chardin, 78150 Le Chesnay-Rocquencourt) fait fonctionner le connecteur pour lui, et seulement pour cela.</p>`)}
-${row("Ce qui passe par le connecteur", `<p>Les donn\xE9es comptables que l\u2019IA demande pour vous r\xE9pondre : comptes, \xE9critures, factures, noms de clients, de fournisseurs ou de salari\xE9s. L\u2019acc\xE8s est en lecture seule.</p>`)}
+${row("Ce qui passe par le connecteur", `<p>Les donn\xE9es comptables que l\u2019IA demande pour vous r\xE9pondre : comptes, \xE9critures, factures, noms de clients, de fournisseurs ou de salari\xE9s. L\u2019acc\xE8s est en lecture seule. Le connecteur ne masque pas les noms : ils figurent aussi dans les libell\xE9s, o\xF9 un masquage laisserait passer des oublis.</p>`)}
 ${row("Ce qui est conserv\xE9", `<ul><li>Aucune donn\xE9e comptable n\u2019est \xE9crite sur le disque du serveur.</li><li>Votre cl\xE9 ou votre mot de passe ACD voyage chiffr\xE9 dans la connexion de votre IA. Le serveur le garde en m\xE9moire tant qu\u2019il sert, puis une vingtaine de minutes.</li><li>Un rapport ou un FEC \xE0 t\xE9l\xE9charger reste en m\xE9moire quinze minutes.</li><li>Le journal technique garde quatorze jours l\u2019heure et l\u2019adresse IP des appels, le cabinet qui s\u2019est connect\xE9, l\u2019IA utilis\xE9e et le nombre d\u2019appels. Il ne contient aucune donn\xE9e comptable ni aucune question.</li></ul>`)}
+${row("Ce que votre cabinet peut fermer", `<p>Ces r\xE9glages se font sur simple demande du cabinet et comptent d\xE8s la question suivante. Ils ne changent pas ce qui a d\xE9j\xE0 \xE9t\xE9 lu.</p><ul><li><b>Un dossier.</b> L\u2019IA ne peut ni l\u2019ouvrir, ni le voir dans la liste. Avec un utilisateur API, les documents, la paie, les missions, les contacts et les factures d\u2019honoraires se ferment aussi, car ACD n\u2019y dit pas toujours \xE0 quel dossier ils appartiennent.</li><li><b>Une IA.</b> Le cabinet choisit parmi Claude, ChatGPT, Mistral et Copilot. Les autres ne peuvent pas se connecter, et celles qui l\u2019\xE9taient sont coup\xE9es. Un logiciel install\xE9 sur un ordinateur s\u2019autorise \xE0 part, sans que l\u2019on puisse savoir lequel c\u2019est.</li><li><b>Les fichiers de paie.</b> Ils sont ferm\xE9s au d\xE9part. Les salaires pass\xE9s en \xE9critures restent lisibles dans les dossiers ouverts.</li><li><b>Les documents.</b> Ils peuvent \xEAtre ferm\xE9s pour tout le cabinet.</li></ul>`)}
 ${row("Qui d\u2019autre voit ces donn\xE9es", `<p>L\u2019\xE9diteur de l\u2019IA que vous avez choisie (Anthropic, OpenAI, Mistral ou Microsoft) re\xE7oit ce qu\u2019elle lit, selon votre contrat avec lui. V\xE9rifiez-le au regard du secret professionnel avant d\u2019ouvrir un vrai dossier. Le serveur est lou\xE9 chez OVH, \xE0 Gravelines, en France. Aucun autre prestataire n\u2019intervient, et vous serez pr\xE9venu avant tout changement.</p>`)}
 ${row("S\xE9curit\xE9", `<p>Les \xE9changes sont chiffr\xE9s sur tout le trajet, de votre IA au serveur et du serveur \xE0 votre ACD. Chaque cabinet a son code, qui peut \xEAtre coup\xE9 \xE0 tout moment. En cas d\u2019incident touchant vos donn\xE9es, vous \xEAtes pr\xE9venu dans les 48 heures.</p>`)}
 ${row("Vos droits et la fin du service", `<p>Toutes les informations n\xE9cessaires pour contr\xF4ler ces engagements vous sont donn\xE9es sur demande, et le code du connecteur est <a href="https://github.com/maxencelobry/mcp-acd">public</a>. Si une personne exerce ses droits, vous recevez l\u2019aide utile pour lui r\xE9pondre. Pour arr\xEAter, supprimez la cl\xE9 dans ACD et demandez la coupure du code : il ne reste alors rien \xE0 effacer.</p>`)}
@@ -70015,7 +70082,7 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
     mine.n++;
     let grant;
     try {
-      grant = await door.enter(body);
+      grant = await door.enter(body, r.redirectUri);
     } catch (e) {
       return html(res, 401, consent(body.request, e instanceof AcdError ? e.message : "Error", body));
     }
@@ -70472,7 +70539,7 @@ async function writeOperation(acd, { operation, dossier: dossier2, params, query
 }
 
 // server/index.js
-var VERSION = "0.3.2";
+var VERSION = "0.3.3";
 var MAX_ANSWER = 6e4;
 var compact = (key, value) => value === null || value === "" || (key === "debit" || key === "credit") && value === 0 || Array.isArray(value) && !value.length && key === "due" ? void 0 : value;
 var table = (list, columns2) => ({ columns: columns2, rows: list.map((x) => columns2.map((c) => x[c] ?? "")) });
@@ -70600,7 +70667,7 @@ function createServer2(acd) {
   }, (x) => createAccount(acd, x), { writes: true });
   tool("search_operations", "Search the ACD API", 'Finds an operation of the ACD API (documents, payroll, engagements, contacts, staff, settings\u2026) and what it expects. English or French words. "*" marks a required field.', { search: external_exports.string().min(2).max(100), kind: external_exports.enum(["read", "write"]).optional() }, (x) => {
     const plain = (s) => s.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").toLowerCase(), words = plain(x.search).split(/\W+/).filter((t) => t.length > 1).map((t) => t.replace(/s$/, ""));
-    const found = Object.entries(CATALOG).filter(([, o]) => acd.readOnly ? !o.write : !x.kind || o.write === (x.kind === "write")).map(([id, o]) => ({ id, o, score: words.filter((t) => plain(`${id} ${o.label}`).includes(t)).length })).filter((r) => r.score).sort((p, q) => q.score - p.score);
+    const found = Object.entries(CATALOG).filter(([, o]) => acd.readOnly ? !o.write : !x.kind || o.write === (x.kind === "write")).filter(([id]) => !acd.allows || acd.allows(id)).map(([id, o]) => ({ id, o, score: words.filter((t) => plain(`${id} ${o.label}`).includes(t)).length })).filter((r) => r.score).sort((p, q) => q.score - p.score);
     return { found: found.length, operations: found.slice(0, 15).map(({ id, o }) => ({ operation: id, ...o })) };
   }, { anyFile: true });
   const target = { dossier, operation: external_exports.string().max(200).describe('Exactly as search_operations gives it, for example "GET /v1/compta/journal"'), params: free.describe("Values for the {\u2026} parts of the path"), query: free, body: external_exports.any().optional() };
@@ -70647,14 +70714,18 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     }
     console.error(`mcp-acd: ${config2.publicUrl}/mcp, listening on ${config2.host}:${config2.port}, ${more}`);
   });
+  const local = () => {
+    const rules = rulesFromSettings();
+    return { ...withRules(createClient(readConfig()), () => rules), firm: readBrand() };
+  };
   try {
     if (process.argv.includes("--hosted")) {
       const config2 = readHostedConfig();
       listen(config2, createHttpApp(config2, { access: hostedAccess(config2), createServer: createServer2 }), "several firms, read only");
     } else if (process.argv.includes("--http")) {
-      const config2 = readHttpConfig(), acd = { ...createClient(readConfig()), firm: readBrand() };
+      const config2 = readHttpConfig(), acd = local();
       listen(config2, createHttpApp(config2, { acd, createServer: createServer2 }), `writing ${acd.canWrite ? "ON" : "off"}`);
-    } else await createServer2({ ...createClient(readConfig()), firm: readBrand() }).connect(new StdioServerTransport());
+    } else await createServer2(local()).connect(new StdioServerTransport());
   } catch (e) {
     console.error(`mcp-acd: ${e.message}`);
     process.exit(1);

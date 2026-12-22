@@ -10,6 +10,7 @@ import { clientFiles, day, ledgerLines, openItems, possibleDuplicates, split, va
 import { review, scan } from '../server/analysis.js';
 import { CATALOG, createClient, readConfig } from '../server/acd.js';
 import { createServer } from '../server/index.js';
+import { rulesFromSettings, withRules } from '../server/rules.js';
 import './report.test.js';
 
 const reply = (status, data) => new Response(status === 204 ? null : JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
@@ -318,4 +319,14 @@ test('large or hostile books cost seconds to nobody', async () => {
   const name = '\u0301\u0327'.repeat(100_000);
   await clientFiles({ call: async () => ({ Resultats: [{ Code: 'D', Nom: name }], Pagination: { Total: 1 } }) }, 'x');
   assert.ok(Date.now() - began < 5000, `${Date.now() - began} ms`);
+});
+
+test('the installed version closes what its settings say, for writing too', async () => {
+  const rules = rulesFromSettings({ ACD_BLOCKED: 'secret; D2', ACD_CLOSED: 'payroll' }), sent = [], c = withRules({ call: async (op, o) => { sent.push(o.dossier); return []; } }, () => rules);
+  for (const dossier of ['SECRET', 'd2']) await assert.rejects(c.call('POST /v1/compta/ecriture', { dossier }), /closed/);
+  await assert.rejects(c.call('GET /v1/Paie/Etablissements', { dossier: 'D1' }), /payroll/);
+  await c.call('POST /v1/compta/ecriture', { dossier: 'D1' });
+  assert.deepEqual(sent, ['D1']);
+  assert.throws(() => rulesFromSettings({ ACD_CLOSED: 'paie' }), /payroll/);
+  assert.equal(rulesFromSettings({}).payroll && !rulesFromSettings({ ACD_BLOCKED: '${user_config.blocked}' }).blocked.size, true);
 });

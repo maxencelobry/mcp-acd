@@ -9,6 +9,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import * as a from './accounting.js';
+import { rulesFromSettings, withRules } from './rules.js';
 import { analyse, review, scan } from './analysis.js';
 import { AcdError, CATALOG, createClient, readConfig } from './acd.js';
 import { readShared, saveShared } from './files.js';
@@ -17,7 +18,7 @@ import { createHttpApp, readHttpConfig } from './http.js';
 import { readBrand, renderReport } from './report.js';
 import * as w from './writing.js';
 
-const VERSION = '0.3.2';
+const VERSION = '0.3.3';
 const MAX_ANSWER = 60_000;
 
 // Every character returned is paid for by the user, again at each turn of the conversation. So empty fields are dropped,
@@ -142,7 +143,7 @@ export function createServer(acd) {
   // ---- the rest of the API
   tool('search_operations', 'Search the ACD API', 'Finds an operation of the ACD API (documents, payroll, engagements, contacts, staff, settings…) and what it expects. English or French words. "*" marks a required field.', { search: z.string().min(2).max(100), kind: z.enum(['read', 'write']).optional() }, x => {
     const plain = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(), words = plain(x.search).split(/\W+/).filter(t => t.length > 1).map(t => t.replace(/s$/, ''));
-    const found = Object.entries(CATALOG).filter(([, o]) => (acd.readOnly ? !o.write : !x.kind || o.write === (x.kind === 'write'))).map(([id, o]) => ({ id, o, score: words.filter(t => plain(`${id} ${o.label}`).includes(t)).length })).filter(r => r.score).sort((p, q) => q.score - p.score);
+    const found = Object.entries(CATALOG).filter(([, o]) => (acd.readOnly ? !o.write : !x.kind || o.write === (x.kind === 'write'))).filter(([id]) => !acd.allows || acd.allows(id)).map(([id, o]) => ({ id, o, score: words.filter(t => plain(`${id} ${o.label}`).includes(t)).length })).filter(r => r.score).sort((p, q) => q.score - p.score);
     return { found: found.length, operations: found.slice(0, 15).map(({ id, o }) => ({ operation: id, ...o })) };
   }, { anyFile: true });
   const target = { dossier, operation: z.string().max(200).describe('Exactly as search_operations gives it, for example "GET /v1/compta/journal"'), params: free.describe('Values for the {…} parts of the path'), query: free, body: z.any().optional() };
@@ -178,13 +179,14 @@ export function createServer(acd) {
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const listen = (config, app, more) => app.listen(config.port, config.host, e => { if (e) { console.error(`mcp-acd: ${e.message}`); process.exit(1); } console.error(`mcp-acd: ${config.publicUrl}/mcp, listening on ${config.host}:${config.port}, ${more}`); });
+  const local = () => { const rules = rulesFromSettings(); return { ...withRules(createClient(readConfig()), () => rules), firm: readBrand() }; };
   try {
     if (process.argv.includes('--hosted')) {
       const config = readHostedConfig();
       listen(config, createHttpApp(config, { access: hostedAccess(config), createServer }), 'several firms, read only');
     } else if (process.argv.includes('--http')) {
-      const config = readHttpConfig(), acd = { ...createClient(readConfig()), firm: readBrand() };
+      const config = readHttpConfig(), acd = local();
       listen(config, createHttpApp(config, { acd, createServer }), `writing ${acd.canWrite ? 'ON' : 'off'}`);
-    } else await createServer({ ...createClient(readConfig()), firm: readBrand() }).connect(new StdioServerTransport());
+    } else await createServer(local()).connect(new StdioServerTransport());
   } catch (e) { console.error(`mcp-acd: ${e.message}`); process.exit(1); }
 }

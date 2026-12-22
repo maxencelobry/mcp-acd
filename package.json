@@ -1,6 +1,6 @@
 {
   "name": "mcp-acd",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Unofficial MCP server for ACD (i-Suite Expert), the French accounting suite.",
   "type": "module",
   "bin": {

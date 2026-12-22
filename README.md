@@ -118,6 +118,7 @@ The last row covers 142 operations of the ACD API: 89 that read and 53 that writ
 - **Writing is off by default.** Until you turn it on, no write request leaves for ACD.
 - **Every write is previewed.** The server checks balance, accounts, journal, fiscal year and duplicates, then waits for a one-use code tied to those exact values.
 - **ACD's API cannot delete an entry.** Keep your assistant's own approval prompt on for the writing tools.
+- **A client refuses? Close their file.** `ACD_BLOCKED` lists the client files the assistant can neither open nor see. `ACD_CLOSED` closes the payroll files, the documents, or both.
 - **Files stay in one folder**, the one you choose. Writes are logged there in `mcp-acd-writes.jsonl`.
 - **What the assistant reads is sent to its provider** (Anthropic, OpenAI, Mistral, Microsoft…) under your account. Check your plan's terms and your professional secrecy duties before opening a real file. Nothing goes through the author.
 
@@ -130,6 +131,8 @@ The last row covers 142 operations of the ACD API: 89 that read and 53 that writ
 | `ACD_USER`, `ACD_PASSWORD` | API user, for several client files |
 | `ACD_WRITE` | `true` to allow writing |
 | `ACD_FOLDER` | The only folder files are read from and saved to |
+| `ACD_BLOCKED` | Codes of the client files closed to the assistant, such as `DURAND, LEFEBVRE`. With an API user, engagements, contacts, documents, payroll and the firm's own invoices close too, since ACD does not always say which client they belong to |
+| `ACD_CLOSED` | `payroll`, `documents`, or both |
 
 [Online mode](docs/assistants.md#in-the-browser) adds `ACD_ACCESS_KEY`, `ACD_PUBLIC_URL`, `HOST` and `PORT`. A server shared by several firms has [its own settings](docs/assistants.md#in-the-browser).
 

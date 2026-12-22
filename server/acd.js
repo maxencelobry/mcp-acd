@@ -140,7 +140,7 @@ export function createClient(config, { fetch: send = fetch, sleep = ms => new Pr
   const mustName = (operation, dossier) => { if (!config.key && !dossier && !WHOLE_FIRM.test(operation)) throw new AcdError('Which client file? Give its code in "dossier", or look it up with list_client_files.'); };
 
   /** One operation of the catalogue. `raw` gives the bytes back, for a file. */
-  const call = (operation, { dossier, params, query, body, form, raw, task } = {}) => {
+  const call = (operation, { dossier, params, query, body, form, raw, task, mayOpen } = {}) => {
     const known = Object.hasOwn(CATALOG, operation) && CATALOG[operation];
     if (!known) throw new AcdError(`Not an operation this server may call: ${operation}`);
     if (known.write && !config.write) throw new AcdError('Writing is switched off. Turn on "Allow writing" in the settings (ACD_WRITE=true), then restart.');
@@ -163,6 +163,8 @@ export function createClient(config, { fetch: send = fetch, sleep = ms => new Pr
             }
             if (s.status === 401 && attempt === 0) { uuid = null; continue; } // the session expired
             if (s.status !== 200) throw new AcdError(`Client file "${dossier}" was not found, or this access cannot see it.`);
+            // ACD says which file it opened: the last word on a file the firm closed (rules.js).
+            if (mayOpen && s.data?.Code && !mayOpen(s.data.Code)) { uuid = null; throw new AcdError('The firm has closed this client file to assistants.'); }
             current = dossier;
           }
         }
