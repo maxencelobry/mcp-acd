@@ -10,5 +10,14 @@
   "homepage": "https://github.com/maxencelobry/mcp-acd",
   "repository": "https://github.com/maxencelobry/mcp-acd",
   "license": "MIT",
-  "keywords": ["acd", "accounting", "france", "fec", "review"]
+  "keywords": [
+    "acd",
+    "accounting",
+    "france",
+    "fec",
+    "review"
+  ],
+  "privacyPolicyUrl": "https://github.com/maxencelobry/mcp-acd/blob/main/directory/README.md#privacy-policy",
+  "documentationUrl": "https://github.com/maxencelobry/mcp-acd/blob/main/directory/README.md",
+  "supportUrl": "https://github.com/maxencelobry/mcp-acd/issues"
 }
