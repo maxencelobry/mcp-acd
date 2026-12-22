@@ -29,9 +29,12 @@ A skill for French accounting firms. Give Claude an export of a client file and 
 
 Findings are clues for an accountant to confirm, not errors.
 
-## Your data
+## Privacy policy
 
-This plugin holds instructions only. It has no program, connects to nothing and stores nothing. The file you attach is handled by Claude under your own account and plan, so check your professional secrecy duties before you use a real client file.
+- **What it handles.** The accounting file you attach. It may hold names of customers, suppliers or employees, and amounts.
+- **What it does with it.** The instructions tell Claude how to review the file. The plugin has no program, connects to no service, stores nothing and sends nothing to its author.
+- **Who processes the file.** Anthropic, through your own Claude account and under the terms of your plan. How long it is kept depends on that plan. Check your professional secrecy duties before you use a real client file.
+- **Questions.** [Open an issue](https://github.com/maxencelobry/mcp-acd/issues), without any client data in it.
 
 ## Skip the export
 
