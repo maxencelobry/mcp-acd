@@ -10,13 +10,29 @@ Analyse a client file, review it before closing, scan a whole portfolio, and boo
 [![Release](https://img.shields.io/github/v/release/maxencelobry/mcp-acd)](https://github.com/maxencelobry/mcp-acd/releases/latest)
 [![License: MIT with Commons Clause](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-blue)](LICENSE)
 
-[Install](#install) · [What you can ask](#what-you-can-ask) · [Tools](#tools) · [Safety](#safety) · [Other assistants](docs/assistants.md)
+[Website](https://maxencelobry.tech/acd/) · [Install](#install) · [What you can ask](#what-you-can-ask) · [Tools](#tools) · [Safety](#safety) · [Other assistants](docs/assistants.md)
 
 </div>
 
 > **Unofficial.** This project is not made, reviewed or supported by ACD. "ACD" and "i-Suite Expert" belong to their owner.
 
 ## Install
+
+| | For | What it takes |
+|---|---|---|
+| **[Hosted](#hosted-nothing-to-install)** | firms that want it running today | one link to paste, and an access code |
+| **[On your computer](#claude-desktop)** | trying it, or working alone | one file to open, free |
+| **[On your firm's server](docs/assistants.md#in-the-browser)** | teams that keep everything in house | a small server, free, or installed for you |
+
+### Hosted, nothing to install
+
+The connector already runs at `https://acd.maxencelobry.tech/mcp`.
+
+1. Get an access code: [see the offer and book a call](https://maxencelobry.tech/acd/) (page in French).
+2. **[Add it to Claude](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=ACD&connectorUrl=https%3A%2F%2Facd.maxencelobry.tech%2Fmcp)**, or paste the address in your assistant's connector settings.
+3. Sign in with your access code and your own ACD access.
+
+It is read only, hosted in France, and keeps neither your ACD access nor your accounting data on disk. [How your data is handled](https://acd.maxencelobry.tech/confidentialite) (in French). It is a paid service: the code in this repository stays free to run yourself.
 
 ### Try it in one minute
 
