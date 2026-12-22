@@ -1,85 +1,127 @@
+<div align="center">
+
 # mcp-acd
 
-Branchez une IA sur votre comptabilité ACD (i-Suite Expert). Elle analyse un dossier, cherche les anomalies, prépare le rapport du client et, si vous l’autorisez, vos écritures.
+**Connect any AI assistant to ACD (i-Suite Expert), the French accounting suite.**
 
-*[English version](README.en.md)*
+Analyse a client file, review it before closing, scan a whole portfolio, and book entries once you allow it.
 
-> **Projet indépendant.** Il n’est ni fait, ni validé, ni soutenu par ACD. « ACD » et « i-Suite Expert » appartiennent à leur propriétaire.
+[![Tests](https://github.com/maxencelobry/mcp-acd/actions/workflows/test.yml/badge.svg)](https://github.com/maxencelobry/mcp-acd/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/maxencelobry/mcp-acd)](https://github.com/maxencelobry/mcp-acd/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-![Rapport client produit par mcp-acd, avec des données inventées](docs/report.png)
+[Install](#install) · [What you can ask](#what-you-can-ask) · [Tools](#tools) · [Safety](#safety) · [Other assistants](docs/assistants.md)
 
-*Le rapport client, ici avec des données inventées.*
+</div>
 
-## Ce que vous pouvez demander
+> **Unofficial.** This project is not made, reviewed or supported by ACD. "ACD" and "i-Suite Expert" belong to their owner.
 
-- « Fais la revue de ce dossier avant la révision. »
-- « Quels clients dois-je appeler cette semaine ? »
-- « Prépare mon rendez-vous avec ce client, avec le rapport à lui remettre. »
-- « Pourquoi les charges de Dupont ont augmenté par rapport à l’an dernier ? »
-- « Quels clients doivent de l’argent depuis plus de 60 jours ? »
-- « Y a-t-il des factures fournisseurs saisies deux fois ? »
-- « Trouve les règlements qui correspondent aux factures ouvertes, et propose le lettrage. »
-- « Passe cette facture de téléphone : 120 € TTC, TVA à 20 %, chez Orange. »
+## Install
 
-## Ce qui est calculé pour vous
+### Claude Desktop
 
-Les chiffres sont calculés par le programme, pas par l’IA. Elle les explique, elle ne les invente pas.
+1. Download **[mcp-acd.mcpb](https://github.com/maxencelobry/mcp-acd/releases/latest/download/mcp-acd.mcpb)**.
+2. Double-click it and confirm.
+3. Fill in your ACD address and an API key.
 
-| Demande | Ce que vous obtenez |
+### Claude Code
+
+```
+/plugin marketplace add maxencelobry/mcp-acd
+/plugin install mcp-acd@mcp-acd
+```
+
+Claude then asks for your ACD address and key. The plugin also brings a [skill](skills/acd-accounting/SKILL.md) that teaches Claude which tool to use first, which saves tokens. It needs Node.js 20.10 or later.
+
+### Everything else
+
+| Assistant | How it connects |
 |---|---|
-| Analyse complète | Du chiffre d’affaires au résultat net, comparé aux mêmes mois de l’an dernier, mois par mois, trésorerie, dettes, ratios, principaux clients, et les charges qui ont bougé avec leurs écritures |
-| Revue de dossier | 15 contrôles : comptes d’attente, caisse négative, compte courant d’associé débiteur, doublons, mois manquants, vieilles factures, immobilisations passées en charges, montants inhabituels, TVA… classés par gravité, avec la preuve et quoi vérifier |
-| Tour du portefeuille | Les dossiers à appeler en premier : trésorerie négative, perte, chute du chiffre d’affaires, saisie en retard (demande un utilisateur API) |
-| Rapport client | Une page web prête à imprimer, avec graphiques |
+| GitHub Copilot, Codex, Gemini CLI, Cursor | [On your computer](docs/assistants.md#on-your-computer) |
+| ChatGPT, Mistral, Microsoft Copilot Studio, Claude on the web | [Through a server you host](docs/assistants.md#online) |
 
-Et aussi : balance, grand livre, factures en retard, TVA, FEC, documents, missions, et le reste de l’API ACD.
+### Which access to use
 
-## Installation dans Claude Desktop
-
-1. Téléchargez `mcp-acd.mcpb` dans les [versions publiées](https://github.com/maxencelobry/mcp-acd/releases).
-2. Double-cliquez dessus, puis confirmez l’installation dans Claude Desktop.
-3. Remplissez l’adresse ACD et **un** des deux accès :
-
-| Accès | Ce qu’il ouvre | Pour qui |
+| Access | Opens | Good for |
 |---|---|---|
-| Clé API | un seul dossier | essayer sans risque (i-Suite 25.29 ou plus récent) |
-| Utilisateur API, avec son mot de passe | tous les dossiers que vous lui avez ouverts | travailler sur le portefeuille |
+| API key | one client file | a first try (i-Suite 25.29 or later) |
+| API user and password | every file you gave this user | the whole portfolio |
 
-**Avec une autre IA** : tout logiciel qui sait lancer un serveur MCP sur l’ordinateur convient ([réglages](README.en.md#setup)). ChatGPT dans le navigateur, lui, demande un serveur en ligne : il ne marche pas avec cette version.
+You create the API key in ACD's client portal: *profil › Mes clés API*.
 
-Avec une clé API, ACD ferme certaines parties de l’API, comme les missions ou la suppression de documents.
+## What you can ask
 
-**En option, le skill** : [`skill/acd-comptabilite`](skill/acd-comptabilite/SKILL.md) apprend à Claude dans quel ordre travailler et comment répondre à un expert-comptable. Il évite des lectures inutiles, donc de la consommation. L’extension marche aussi sans lui.
+Ask in French or in any other language.
 
-## Lire, et écrire si vous le décidez
+- "Review this file before closing."
+- "Which clients should I call this week?"
+- "Prepare my meeting with this client, with a report to hand over."
+- "Why did expenses go up compared with last year?"
+- "Which customers have owed money for more than 60 days?"
+- "Were any supplier invoices booked twice?"
+- "Match the open invoices with their payments and suggest the lettering."
+- "Book this phone bill: €120 including 20% VAT, supplier Orange."
 
-**L’écriture est désactivée au départ.** Tant que la case « Autoriser l’écriture » n’est pas cochée, aucune demande d’écriture ne part vers ACD.
+## Tools
 
-Une fois cochée, chaque écriture passe par deux étapes :
+Figures are worked out by the server, not by the model. The assistant explains them.
 
-1. un **aperçu**, après contrôle de l’équilibre, des comptes, du journal, de l’exercice et des doublons ;
-2. l’écriture, à l’identique de l’aperçu, quand vous avez dit oui.
+| | Tools |
+|---|---|
+| **Analyse** | `analyse_client` `review_file` `scan_portfolio` `compare_periods` `key_figures` |
+| **Look up** | `list_client_files` `fiscal_years` `trial_balance` `ledger` `open_invoices` `possible_duplicates` `vat_returns` |
+| **Produce** | `create_client_report` `export_fec` `download_file` |
+| **Write** | `create_entries` `letter_lines` `create_account` |
+| **Rest of the API** | `search_operations` `read_operation` `write_operation` |
 
-Laissez Claude Desktop vous demander votre accord à chaque utilisation d’un outil d’écriture : ne choisissez pas « toujours autoriser ».
+`review_file` runs 15 checks: suspense accounts, negative cash, overdrawn shareholder accounts, duplicates, missing months, old invoices, fixed assets booked as expenses, unusual amounts, VAT and more. Each finding comes with its severity, its evidence and what to check.
 
-**L’API d’ACD ne sait pas supprimer une écriture.** Une erreur se corrige dans Comptabilité Expert, ou par une écriture inverse.
+The last row covers 142 operations of the ACD API: 89 that read and 53 that write. Creating users, API keys and public links is left out on purpose.
 
-## Où vont les données
+## Safety
 
-- Le programme tourne sur votre ordinateur et parle directement à votre serveur ACD. Rien ne passe par l’auteur.
-- **Ce que l’IA lit est transmis à son éditeur** (Anthropic pour Claude), avec votre compte. Vérifiez les conditions de votre abonnement, vos obligations de secret professionnel et vos lettres de mission avant d’ouvrir un vrai dossier.
-- Les fichiers n’entrent et ne sortent que par le dossier d’échange que vous choisissez. Un journal des écritures y est gardé (`mcp-acd-writes.jsonl`).
+- **Writing is off by default.** Until you turn it on, no write request leaves for ACD.
+- **Every write is previewed.** The server checks balance, accounts, journal, fiscal year and duplicates, then waits for a one-use code tied to those exact values.
+- **ACD's API cannot delete an entry.** Keep your assistant's own approval prompt on for the writing tools.
+- **Files stay in one folder**, the one you choose. Writes are logged there in `mcp-acd-writes.jsonl`.
+- **What the assistant reads is sent to its provider** (Anthropic, OpenAI, Mistral, Microsoft…) under your account. Check your plan's terms and your professional secrecy duties before opening a real file. Nothing goes through the author.
 
-## Ce qui a été vérifié
+## Settings
 
-La version 0.1.0 a été essayée sur un dossier fictif de la sandbox ACD, avec une clé API : analyse, revue, rapport, création d’écritures, lettrage, création de compte, dépôt de document et export du FEC. Seul Claude a servi pendant la conception, pas les autres IA.
+| Variable | Meaning |
+|---|---|
+| `ACD_URL` | Your ACD address with its connection reference, such as `https://isuite.your-firm.fr/cnx1225` |
+| `ACD_API_KEY` | API key, for one client file |
+| `ACD_USER`, `ACD_PASSWORD` | API user, for several client files |
+| `ACD_WRITE` | `true` to allow writing |
+| `ACD_FOLDER` | The only folder files are read from and saved to |
 
-Pas encore essayés sur un vrai serveur : l’accès par utilisateur API, donc le tour d’un portefeuille de plusieurs dossiers, et le téléchargement de documents. **Commencez par un dossier de test.** Une IA peut se tromper : relisez ce qu’il affirme et ce qu’il propose d’écrire.
+[Online mode](docs/assistants.md#online) adds `ACD_ACCESS_KEY`, `ACD_PUBLIC_URL`, `HOST` and `PORT`.
 
-## Installation et prise en main pour votre cabinet
+## Status
 
-Le logiciel est gratuit. Si vous voulez qu’on l’installe avec vous et qu’on forme votre équipe sur vos cas : [Maxence Lobry sur LinkedIn](https://www.linkedin.com/in/maxencelobry).
+Early version: start with a test file, and check what the assistant says before relying on it.
 
-## Licence
+- **Tried on ACD's sandbox with an API key:** analysis, review, client report, entries, lettering, account creation, document upload, FEC export.
+- **Not yet tried on a real server:** the API user access, so the portfolio scan over several files, and document download.
+- **Assistants:** the sign-in and the tools are covered by automated tests that follow the MCP standard. Each assistant's own screens have not been tried one by one yet.
 
-[MIT](LICENSE), sans garantie.
+## Development
+
+```
+npm install
+npm test
+npm run bundle
+```
+
+`server/` holds the source and `dist/mcp-acd.mjs` the single file that gets installed. `node scripts/try.mjs` runs a tour on a file of your own, with the settings above.
+
+Found a bug? [Open an issue](https://github.com/maxencelobry/mcp-acd/issues), without any client data in it.
+
+## Setup and training
+
+The software is free. For help installing it in your firm and training your team on your own cases, contact [Maxence Lobry on LinkedIn](https://www.linkedin.com/in/maxencelobry).
+
+## License
+
+[MIT](LICENSE), without warranty.

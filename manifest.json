@@ -1,21 +1,29 @@
 {
   "manifest_version": "0.3",
   "name": "mcp-acd",
-  "display_name": "ACD i-Suite Expert (non officiel)",
-  "version": "0.1.0",
-  "description": "Interrogez et tenez votre comptabilité ACD (i-Suite Expert) depuis Claude.",
-  "long_description": "Balance, grand livre, variations de charges, factures en retard, doublons possibles, TVA, FEC, documents, et la saisie d’écritures si vous l’autorisez. L’extension tourne sur votre ordinateur. Ce que Claude lit est transmis à Anthropic avec votre compte Claude. Projet indépendant, non affilié à ACD.",
-  "author": { "name": "Maxence Lobry", "url": "https://www.linkedin.com/in/maxencelobry" },
-  "repository": { "type": "git", "url": "https://github.com/maxencelobry/mcp-acd.git" },
+  "display_name": "ACD i-Suite Expert (unofficial)",
+  "version": "0.2.0",
+  "description": "Analyse, review and keep ACD (i-Suite Expert) accounting files from Claude. Unofficial.",
+  "long_description": "Financial analysis, file review, portfolio scan, client reports, ledgers, VAT, FEC and, if you allow it, booking entries. Runs on your computer. What the assistant reads is sent to its provider with your account. Independent project, not affiliated with ACD.",
+  "author": {
+    "name": "Maxence Lobry",
+    "url": "https://github.com/maxencelobry"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/maxencelobry/mcp-acd.git"
+  },
   "homepage": "https://github.com/maxencelobry/mcp-acd",
   "support": "https://github.com/maxencelobry/mcp-acd/issues",
   "license": "MIT",
   "server": {
     "type": "node",
-    "entry_point": "server/index.js",
+    "entry_point": "dist/mcp-acd.mjs",
     "mcp_config": {
       "command": "node",
-      "args": ["${__dirname}/server/index.js"],
+      "args": [
+        "${__dirname}/dist/mcp-acd.mjs"
+      ],
       "env": {
         "ACD_URL": "${user_config.url}",
         "ACD_API_KEY": "${user_config.api_key}",
@@ -27,15 +35,62 @@
     }
   },
   "user_config": {
-    "url": { "type": "string", "title": "Adresse ACD", "description": "Avec la référence de connexion, par exemple https://isuite.votre-cabinet.fr/cnx1225", "required": true },
-    "api_key": { "type": "string", "title": "Clé API (un seul dossier)", "description": "i-Suite 25.29 ou plus récent. Le plus prudent pour commencer.", "sensitive": true, "required": false },
-    "user": { "type": "string", "title": "Utilisateur API (plusieurs dossiers)", "description": "À remplir si vous n’avez pas mis de clé API.", "required": false },
-    "password": { "type": "string", "title": "Mot de passe de l’utilisateur API", "description": "À remplir avec l’utilisateur API.", "sensitive": true, "required": false },
-    "write": { "type": "boolean", "title": "Autoriser l’écriture", "description": "Décoché : Claude ne peut que lire. Coché : il peut aussi créer des écritures, lettrer, créer des comptes, déposer ou supprimer des documents, avec un aperçu avant chaque écriture.", "default": false, "required": false },
-    "folder": { "type": "directory", "title": "Dossier d’échange", "description": "Le seul dossier de l’ordinateur où l’extension lit et dépose des fichiers (FEC, documents).", "required": false }
+    "url": {
+      "type": "string",
+      "title": "ACD address",
+      "description": "With the connection reference (CNX), for example https://isuite.your-firm.fr/cnx1225",
+      "required": true
+    },
+    "api_key": {
+      "type": "string",
+      "title": "API key (one client file)",
+      "description": "i-Suite 25.29 or later. The safest way to start. Leave empty to use an API user.",
+      "sensitive": true,
+      "required": false
+    },
+    "user": {
+      "type": "string",
+      "title": "API user (several client files)",
+      "description": "Only if you left the API key empty.",
+      "required": false
+    },
+    "password": {
+      "type": "string",
+      "title": "API user password",
+      "description": "Only with an API user.",
+      "sensitive": true,
+      "required": false
+    },
+    "write": {
+      "type": "boolean",
+      "title": "Allow writing",
+      "description": "Off: read only. On: entries, lettering, accounts and documents too, always after a preview.",
+      "default": false,
+      "required": false
+    },
+    "folder": {
+      "type": "directory",
+      "title": "Exchange folder",
+      "description": "The only folder files are read from and saved to: reports, FEC, documents.",
+      "required": false
+    }
   },
   "tools_generated": true,
   "prompts_generated": true,
-  "keywords": ["acd", "comptabilité", "expert-comptable", "fec"],
-  "compatibility": { "platforms": ["win32", "darwin", "linux"], "runtimes": { "node": ">=20.0.0" } }
+  "keywords": [
+    "acd",
+    "accounting",
+    "france",
+    "fec"
+  ],
+  "compatibility": {
+    "platforms": [
+      "win32",
+      "darwin",
+      "linux"
+    ],
+    "runtimes": {
+      "node": ">=20.10.0"
+    }
+  }
 }

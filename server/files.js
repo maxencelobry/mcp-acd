@@ -7,7 +7,7 @@ import { AcdError } from './acd.js';
 const MAX = 25 * 1024 * 1024;
 
 async function root(folder) {
-  if (!folder) throw new AcdError('No exchange folder: choose one in the settings (ACD_FOLDER), then restart Claude.');
+  if (!folder) throw new AcdError('No exchange folder: choose one in the settings (ACD_FOLDER), then restart.');
   await mkdir(folder, { recursive: true });
   return realpath(folder);
 }

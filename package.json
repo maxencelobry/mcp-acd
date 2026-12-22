@@ -1,17 +1,33 @@
 {
   "name": "mcp-acd",
-  "version": "0.1.0",
-  "description": "Unofficial MCP server for ACD (i-Suite Expert): read, analyse and write French accounting data from Claude.",
+  "version": "0.2.0",
+  "description": "Unofficial MCP server for ACD (i-Suite Expert), the French accounting suite.",
   "type": "module",
-  "bin": { "mcp-acd": "server/index.js" },
-  "files": ["server", "README.md", "README.en.md", "LICENSE"],
-  "engines": { "node": ">=20" },
+  "bin": {
+    "mcp-acd": "dist/mcp-acd.mjs"
+  },
+  "files": [
+    "dist",
+    "skills"
+  ],
+  "engines": {
+    "node": ">=20.10"
+  },
   "license": "MIT",
   "author": "Maxence Lobry",
-  "repository": { "type": "git", "url": "git+https://github.com/maxencelobry/mcp-acd.git" },
-  "scripts": {
-    "test": "node --test test/mcp-acd.test.js",
-    "pack": "npx -y @anthropic-ai/mcpb pack . mcp-acd.mcpb"
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/maxencelobry/mcp-acd.git"
   },
-  "dependencies": { "@modelcontextprotocol/sdk": "^1.32.3", "zod": "^4.6.7" }
+  "scripts": {
+    "bundle": "esbuild server/index.js --bundle --platform=node --format=esm --target=node20 --legal-comments=none --outfile=dist/mcp-acd.mjs --banner:js=\"import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);\"",
+    "test": "node --test test/*.test.js",
+    "pack": "npm run bundle && npx -y @anthropic-ai/mcpb pack . mcp-acd.mcpb"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "esbuild": "^0.25.0",
+    "express": "^5.3.0",
+    "zod": "^4.6.7"
+  }
 }

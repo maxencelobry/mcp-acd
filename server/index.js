@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// The MCP server. It runs on the user's computer and talks to Claude over standard input and output, so nothing but the
-// protocol may be printed on standard output.
+// The MCP server. By default it runs on the user's computer and talks to the assistant over standard input and output, so
+// nothing but the protocol may be printed there. With --http it serves assistants that live in the browser (http.js).
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -11,10 +11,11 @@ import * as a from './accounting.js';
 import { analyse, review, scan } from './analysis.js';
 import { AcdError, CATALOG, createClient, readConfig } from './acd.js';
 import { readShared, saveShared } from './files.js';
+import { createHttpApp, readHttpConfig } from './http.js';
 import { renderReport } from './report.js';
 import * as w from './writing.js';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const MAX_ANSWER = 60_000;
 
 // Every character returned is paid for by the user, again at each turn of the conversation. So empty fields are dropped,
@@ -60,6 +61,9 @@ export function createServer(acd) {
     }
   });
 
+  /** On this computer, the path of the file; online, a link to download it. */
+  const keep = async (name, bytes) => { const path = await saveShared(acd.folder, name, bytes); return acd.linkTo ? { download: acd.linkTo(path), linkWorksFor: '1 hour' } : { saved: path }; };
+
   // ---- reading
   tool('list_client_files', 'List client files', 'Client files (dossiers) this access can see, filtered by name, code, SIRET or city.', { search: z.string().max(100).optional() }, x => a.clientFiles(acd, x.search), { anyFile: true });
   tool('fiscal_years', 'Fiscal years', 'Fiscal years of a client file. "current" is the one ACD works on.', { dossier }, x => a.fiscalYears(acd, x.dossier));
@@ -96,7 +100,7 @@ export function createServer(acd) {
   }, async x => {
     const result = await analyse(acd, x.dossier, x), name = x.client_name ?? (acd.singleFile ? (await a.clientFiles(acd)).files[0].name : (await a.clientFiles(acd, x.dossier)).files.find(f => f.code === x.dossier)?.name) ?? x.dossier;
     const html = renderReport(result, { clientName: name, firmName: x.firm_name, message: x.message, points: x.points, questions: x.questions, showCustomers: x.show_customers, madeOn: a.today() });
-    return { saved: await saveShared(acd.folder, `Point d’activité ${name} ${result.period.to}.html`, html), period: result.period, notes: result.notes, next: 'Tell the user where the file is, and to read it before sending it.' };
+    return { ...await keep(`Point d’activité ${name} ${result.period.to}.html`, html), period: result.period, notes: result.notes, next: 'Tell the user where the file is, and to read it before sending it.' };
   });
 
   // ---- files
@@ -104,13 +108,12 @@ export function createServer(acd) {
     const periods = a.split(await a.fiscalYears(acd, x.dossier), x.from, x.to);
     if (periods.length > 1) throw new AcdError('A FEC covers one fiscal year: ask once per year.');
     const [p] = periods, { bytes } = await acd.call('POST /v1/compta/fec', { dossier: x.dossier, body: { DateDebut: `${p.from}T00:00:00`, DateFin: `${p.to}T00:00:00` }, raw: true });
-    const path = await saveShared(acd.folder, `FEC ${x.dossier ?? ''} ${p.from} ${p.to}.txt`.replace(/ +/g, ' '), bytes);
-    return { saved: path, period: p, bytes: bytes.length, note: 'As ACD made it (ISO-8859-15, tabs). It is not the official file name, and it has not been checked against the tax rules.' };
+    return { ...await keep(`FEC ${x.dossier ?? ''} ${p.from} ${p.to}.txt`.replace(/ +/g, ' '), bytes), period: p, bytes: bytes.length, note: 'As ACD made it (ISO-8859-15, tabs). It is not the official file name, and it has not been checked against the tax rules.' };
   });
   tool('download_file', 'Download a document', 'Saves a document of ACD in the exchange folder: document store (ged), inbox tray (tray) or DSN payroll file (dsn). Find its id with search_operations.', { dossier, source: z.enum(['ged', 'tray', 'dsn']), id: z.number().int(), save_as: z.string().max(120) }, async x => {
     const operation = { ged: 'GET /v1/ged/documents/{id}/fichier', tray: 'GET /v1/panieres/documents/{id}/fichier', dsn: 'GET /v1/Paie/FichiersDsn/{id}' }[x.source];
     const { bytes } = await acd.call(operation, { dossier: x.dossier, params: { id: x.id }, raw: true });
-    return { saved: await saveShared(acd.folder, x.save_as, bytes), bytes: bytes.length };
+    return { ...await keep(x.save_as, bytes), bytes: bytes.length };
   });
 
   // ---- writing
@@ -149,18 +152,24 @@ export function createServer(acd) {
     return w.writeOperation(acd, { ...x, form, file: { name: x.file, sha256: createHash('sha256').update(bytes).digest('hex') } });
   }, { writes: true, anyFile: true });
 
-  // ---- ready-made questions, in French: they show in the menus of French accountants
-  const ask = (name, title, text) => server.registerPrompt(name, { title, argsSchema: { dossier: z.string().optional().describe('Nom ou code du dossier') } }, x => ({ messages: [{ role: 'user', content: { type: 'text', text: `${x.dossier ? `Dossier : ${x.dossier}.\n` : ''}${text}` } }] }));
-  ask('preparer-rendez-vous', 'Préparer un rendez-vous client', 'Prépare mon rendez-vous avec ce client. Analyse le dossier, puis donne-moi : trois chiffres à lui montrer, les deux variations qui comptent avec leur cause, et trois questions à lui poser. Crée ensuite le rapport à lui remettre.');
-  ask('expliquer-les-charges', 'Pourquoi les charges ont bougé', 'Compare les charges du dernier exercice avec le précédent, sur la même durée. Explique les cinq plus grosses variations avec les écritures, et dis ce que tu ne peux pas expliquer.');
-  ask('qui-doit-de-l-argent', 'Qui doit de l’argent', 'Liste les clients en retard de paiement, du plus gros au plus petit, et rédige un brouillon de relance courtois pour le premier.');
-  ask('chercher-les-doublons', 'Chercher les doublons', 'Cherche les factures fournisseurs peut-être saisies deux fois et classe-les par montant, avec ce qu’il faut vérifier pour chacune.');
-  ask('revue-du-dossier', 'Revue rapide du dossier', 'Fais la revue de ce dossier avant la révision. Présente les anomalies de la plus grave à la moins grave, avec le compte, le montant, la preuve et ce que je dois vérifier. Termine par la liste des pièces à demander au client.');
-  ask('quels-clients-appeler', 'Quels clients appeler cette semaine', 'Parcours tout mon portefeuille et dis-moi quels clients appeler en priorité, pourquoi, et quoi leur dire. Ignore les dossiers dont la saisie est simplement en retard, mais liste-les à part.');
-  ask('proposer-le-lettrage', 'Proposer le lettrage', 'Cherche les factures et les règlements non lettrés qui se correspondent exactement, chez les fournisseurs puis chez les clients. Montre-moi les paires avant toute écriture.');
+  // ---- ready-made questions
+  const ask = (name, title, text) => server.registerPrompt(name, { title, argsSchema: { client_file: z.string().optional().describe('Name or code of the client file') } }, x => ({ messages: [{ role: 'user', content: { type: 'text', text: `${x.client_file ? `Client file: ${x.client_file}.\n` : ''}${text}\nAnswer in the language I use with you, French by default.` } }] }));
+  ask('review-file', 'Review a file before closing', 'Review this client file before closing. Present the anomalies from most to least serious, each with its account, amount, evidence and what I should check. End with the list of documents to ask the client for.');
+  ask('prepare-meeting', 'Prepare a client meeting', 'Prepare my meeting with this client. Analyse the file, then give me three figures to show, the two changes that matter with their cause, and three questions to ask. Then create the report to hand over.');
+  ask('who-to-call', 'Which clients to call this week', 'Go through my whole portfolio and tell me which clients to call first, why, and what to say. Leave aside the files whose bookkeeping is simply late, but list them separately.');
+  ask('explain-expenses', 'Explain why expenses moved', 'Compare the expenses of the current fiscal year with the previous one over the same months. Explain the five largest changes with the entries behind them, and say what you cannot explain.');
+  ask('late-payers', 'Who owes money', 'List the customers who pay late, largest first, and draft a polite reminder for the first one.');
+  ask('find-duplicates', 'Find duplicate invoices', 'Look for supplier invoices that may have been booked twice, ranked by amount, with what to check for each.');
+  ask('suggest-lettering', 'Suggest lettering', 'Find unlettered invoices and payments that match exactly, suppliers first, then customers. Show me the pairs before writing anything.');
   return server;
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try { await createServer(createClient(readConfig())).connect(new StdioServerTransport()); } catch (e) { console.error(`mcp-acd: ${e.message}`); process.exit(1); }
+  try {
+    const acd = createClient(readConfig());
+    if (process.argv.includes('--http')) {
+      const config = readHttpConfig();
+      createHttpApp(config, { acd, createServer }).listen(config.port, config.host, e => { if (e) { console.error(`mcp-acd: ${e.message}`); process.exit(1); } console.error(`mcp-acd: ${config.publicUrl}/mcp, listening on ${config.host}:${config.port}, writing ${acd.canWrite ? 'ON' : 'off'}`); });
+    } else await createServer(acd).connect(new StdioServerTransport());
+  } catch (e) { console.error(`mcp-acd: ${e.message}`); process.exit(1); }
 }

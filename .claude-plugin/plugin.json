@@ -1,0 +1,76 @@
+{
+  "name": "mcp-acd",
+  "version": "0.2.0",
+  "description": "Analyse, review and keep ACD (i-Suite Expert) accounting files from Claude. Unofficial.",
+  "author": {
+    "name": "Maxence Lobry",
+    "url": "https://github.com/maxencelobry"
+  },
+  "homepage": "https://github.com/maxencelobry/mcp-acd",
+  "repository": "https://github.com/maxencelobry/mcp-acd",
+  "license": "MIT",
+  "keywords": [
+    "acd",
+    "accounting",
+    "france",
+    "fec",
+    "mcp"
+  ],
+  "mcpServers": {
+    "acd": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/dist/mcp-acd.mjs"
+      ],
+      "env": {
+        "ACD_URL": "${user_config.url}",
+        "ACD_API_KEY": "${user_config.api_key}",
+        "ACD_USER": "${user_config.user}",
+        "ACD_PASSWORD": "${user_config.password}",
+        "ACD_WRITE": "${user_config.write}",
+        "ACD_FOLDER": "${user_config.folder}"
+      }
+    }
+  },
+  "userConfig": {
+    "url": {
+      "type": "string",
+      "title": "ACD address",
+      "description": "With the connection reference (CNX), for example https://isuite.your-firm.fr/cnx1225",
+      "required": true
+    },
+    "api_key": {
+      "type": "string",
+      "title": "API key (one client file)",
+      "description": "i-Suite 25.29 or later. The safest way to start. Leave empty to use an API user.",
+      "sensitive": true,
+      "required": false
+    },
+    "user": {
+      "type": "string",
+      "title": "API user (several client files)",
+      "description": "Only if you left the API key empty.",
+      "required": false
+    },
+    "password": {
+      "type": "string",
+      "title": "API user password",
+      "description": "Only with an API user.",
+      "sensitive": true,
+      "required": false
+    },
+    "write": {
+      "type": "boolean",
+      "title": "Allow writing",
+      "description": "Off: read only. On: entries, lettering, accounts and documents too, always after a preview.",
+      "default": false,
+      "required": false
+    },
+    "folder": {
+      "type": "directory",
+      "title": "Exchange folder",
+      "description": "The only folder files are read from and saved to: reports, FEC, documents.",
+      "required": false
+    }
+  }
+}

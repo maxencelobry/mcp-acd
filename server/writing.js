@@ -11,7 +11,7 @@ const digest = x => createHash('sha256').update(JSON.stringify(x)).digest('hex')
 
 /** `payload` is what will be sent; `write` sends it. A code serves once, for the payload it was given for. */
 export async function twoSteps(acd, { action, dossier, payload, preview, confirmation, write }) {
-  if (!acd.canWrite) throw new AcdError('Writing is switched off. Turn on "Allow writing" in the settings (ACD_WRITE=true), then restart Claude.');
+  if (!acd.canWrite) throw new AcdError('Writing is switched off. Turn on "Allow writing" in the settings (ACD_WRITE=true), then restart.');
   const mark = digest([action, dossier ?? null, payload]);
   if (!confirmation) {
     if (pending.size > 200) pending.clear();

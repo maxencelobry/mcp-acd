@@ -6,10 +6,10 @@
 //
 // Calls leave one at a time: the server is often a machine in the firm's office, and an ACD session sits on one dossier
 // at a time. Two questions asked together would otherwise read each other's dossier.
-import { readFileSync } from 'node:fs';
+import catalog from './catalog.json' with { type: 'json' };
 
 /** Every operation this server may call. One that is not listed here is never sent. */
-export const CATALOG = JSON.parse(readFileSync(new URL('./catalog.json', import.meta.url), 'utf8'));
+export const CATALOG = catalog;
 
 /** An error whose message can be shown as it is: it never holds a password, a key or the server's address. */
 export class AcdError extends Error {}
@@ -86,7 +86,7 @@ export function createClient(config, { fetch: send = fetch, sleep = ms => new Pr
     const r = await http('POST', '/v1/authentification', { body: { Identifiant: config.user, MotDePasse: config.password }, retry: false }).catch(() => { throw new AcdError('The ACD server does not answer. Check the address, or try again in a moment.'); });
     if (r.status === 404) throw new AcdError('No ACD API at this address. Check the server and the connection reference (CNX).');
     if (r.status >= 500) throw new AcdError('The ACD server is not working properly. Try again in a moment.');
-    if (r.status !== 200 || !r.data?.UUID) throw (refused = new AcdError('ACD refuses this login or password. Fix them in the settings, then restart Claude.'));
+    if (r.status !== 200 || !r.data?.UUID) throw (refused = new AcdError('ACD refuses this login or password. Fix them in the settings, then restart.'));
     uuid = r.data.UUID;
     current = null;
   }
@@ -95,7 +95,7 @@ export function createClient(config, { fetch: send = fetch, sleep = ms => new Pr
   const call = (operation, { dossier, params, query, body, form, raw } = {}) => {
     const known = Object.hasOwn(CATALOG, operation) && CATALOG[operation];
     if (!known) throw new AcdError(`Not an operation this server may call: ${operation}`);
-    if (known.write && !config.write) throw new AcdError('Writing is switched off. Turn on "Allow writing" in the settings (ACD_WRITE=true), then restart Claude.');
+    if (known.write && !config.write) throw new AcdError('Writing is switched off. Turn on "Allow writing" in the settings (ACD_WRITE=true), then restart.');
     const path = buildPath(operation, params, query), method = operation.split(' ')[0];
     return oneByOne(async () => {
       for (let attempt = 0; ; attempt++) {

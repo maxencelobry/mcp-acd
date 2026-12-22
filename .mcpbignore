@@ -1,9 +1,5 @@
-test/
-scripts/
-docs/
-.env
-.git/
-.gitignore
-.mcpbignore
-*.mcpb
-skill/
+*
+!manifest.json
+!LICENSE
+!dist
+!dist/mcp-acd.mjs

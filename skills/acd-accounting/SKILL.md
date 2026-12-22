@@ -1,5 +1,5 @@
 ---
-name: acd-comptabilite
+name: acd-accounting
 description: Work on a French accounting file in ACD (i-Suite Expert) through the mcp-acd tools. Use it when the user asks about a client file (dossier), a balance, a ledger (grand livre), expenses, unpaid invoices, VAT, a file review (révision), a client meeting, lettering (lettrage) or booking an entry (écriture) in ACD.
 ---
 
@@ -29,7 +29,7 @@ Reply in the user's language, French in most cases. The user is an accountant: n
 2. The two or three figures that prove it, with period and account.
 3. What to do, in order. Name the document to ask for.
 
-Leave out what is normal. Keep facts apart from guesses: without an entry that shows the cause, write "à vérifier". Never write "fraude" or "erreur" about something only a document can settle. Say so when the books stop early.
+Leave out what is normal. Keep facts apart from guesses: without an entry that shows the cause, say it remains to be checked. Never write "fraud" or "error" about something only a document can settle. Say so when the books stop early.
 
 ## Writing
 
