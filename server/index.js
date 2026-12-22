@@ -14,10 +14,10 @@ import { AcdError, CATALOG, createClient, readConfig } from './acd.js';
 import { readShared, saveShared } from './files.js';
 import { hostedAccess, readHostedConfig } from './hosted.js';
 import { createHttpApp, readHttpConfig } from './http.js';
-import { renderReport } from './report.js';
+import { readBrand, renderReport } from './report.js';
 import * as w from './writing.js';
 
-const VERSION = '0.3.1';
+const VERSION = '0.3.2';
 const MAX_ANSWER = 60_000;
 
 // Every character returned is paid for by the user, again at each turn of the conversation. So empty fields are dropped,
@@ -59,8 +59,13 @@ export function createServer(acd) {
   const tool = (name, title, description, inputSchema, run, { writes = false, anyFile = false } = {}) => (writes && acd.readOnly ? null : server.registerTool(name, { title, description, inputSchema, annotations: { readOnlyHint: !writes, destructiveHint: writes, idempotentHint: !writes, openWorldHint: true } }, async args => {
     try {
       if (!acd.singleFile && !anyFile && !args.dossier) throw new AcdError('Which client file? Give its code, or look it up with list_client_files.');
+      // A key opens one client file whatever is asked: figures must not be given for another one's.
+      if (acd.singleFile && args.dossier) {
+        const own = acd.memo.dossier ??= String((await acd.call('GET /v1/sessions/dossier'))?.Code ?? '');
+        if (own && own.toUpperCase() !== args.dossier.trim().toUpperCase()) throw new AcdError(`This access opens one client file only: ${own}. Leave "dossier" empty, or connect with an API user to open the others.`);
+      }
       const text = JSON.stringify(await run(args), compact) ?? 'null';
-      return { content: [{ type: 'text', text: text.length > MAX_ANSWER ? `${text.slice(0, MAX_ANSWER)}\n[Cut: ${text.length} characters in all. Narrow the request.]` : text }] };
+      return { content: [{ type: 'text', text: (text.length > MAX_ANSWER ? `${text.slice(0, MAX_ANSWER)}\n[Cut: ${text.length} characters in all. Narrow the request.]` : text).replace(/\p{Cf}/gu, '') }] }; // no invisible words
     } catch (e) {
       // An unexpected error is reported without its detail, which could hold the server's address.
       return { isError: true, content: [{ type: 'text', text: e instanceof AcdError ? e.message : 'Unexpected answer from ACD.' }] };
@@ -101,11 +106,11 @@ export function createServer(acd) {
 
   const text = n => z.string().min(1).max(n);
   tool('create_client_report', 'Create a client report', 'Saves a polished report in French (HTML, ready to print or send) with key figures, monthly charts, income statement and main customers. The figures are computed here; you write only the text. Run analyse_client first, and write for a business owner: short, plain, no jargon.', {
-    dossier, date: date.optional(), client_name: text(100).optional(), firm_name: text(100).optional(), message: z.array(text(600)).max(4).optional().describe('Opening paragraphs, in French'), points: z.array(text(300)).max(6).optional().describe('What to remember, in French. Only what the figures show'),
+    dossier, date: date.optional(), client_name: text(100).optional(), firm_name: text(100).optional().describe('Leave empty when the server already knows the firm'), message: z.array(text(600)).max(4).optional().describe('Opening paragraphs, in French'), points: z.array(text(300)).max(6).optional().describe('What to remember, in French. Only what the figures show'),
     questions: z.array(text(300)).max(6).optional().describe('Questions for the meeting, in French'), show_customers: z.boolean().optional(),
   }, async x => {
     const result = await analyse(acd, x.dossier, x), name = x.client_name ?? (acd.singleFile ? (await a.clientFiles(acd)).files[0].name : (await a.clientFiles(acd, x.dossier)).files.find(f => f.code === x.dossier)?.name) ?? x.dossier;
-    const html = renderReport(result, { clientName: name, firmName: x.firm_name, message: x.message, points: x.points, questions: x.questions, showCustomers: x.show_customers, madeOn: a.today() });
+    const html = renderReport(result, { clientName: name, firmName: x.firm_name, firm: acd.firm, message: x.message, points: x.points, questions: x.questions, showCustomers: x.show_customers, madeOn: a.today() });
     return { ...await keep(`Point d’activité ${name} ${result.period.to}.html`, html), period: result.period, notes: result.notes, next: 'Tell the user where the file is, and to read it before sending it.' };
   });
 
@@ -142,7 +147,7 @@ export function createServer(acd) {
   }, { anyFile: true });
   const target = { dossier, operation: z.string().max(200).describe('Exactly as search_operations gives it, for example "GET /v1/compta/journal"'), params: free.describe('Values for the {…} parts of the path'), query: free, body: z.any().optional() };
   tool('read_operation', 'Read through the ACD API', 'Runs any reading operation found with search_operations. Name the fields you need: answers are long otherwise.', { ...target, fields: z.array(z.string().max(60)).max(40).optional().describe('Fields to keep in a list'), limit: z.number().int().min(1).max(500).optional().describe('100 by default') }, async x => {
-    if (CATALOG[x.operation]?.write) throw new AcdError('This operation writes: use write_operation.');
+    if (CATALOG[x.operation]?.write) throw new AcdError(acd.readOnly ? 'This operation writes, and this access only reads.' : 'This operation writes: use write_operation.');
     return trim(await acd.call(x.operation, x), x.fields, x.limit ?? 100);
   }, { anyFile: true });
   tool('write_operation', 'Write through the ACD API', 'Runs any writing operation found with search_operations: journal, contact, document, engagement… Preview first, then the confirmation code. For entries, lettering and accounts use the dedicated tools, which check more.', { ...target, file: z.string().max(200).optional().describe('Name of a file of the exchange folder, to upload a document'), confirmation }, async x => {
@@ -178,8 +183,8 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
       const config = readHostedConfig();
       listen(config, createHttpApp(config, { access: hostedAccess(config), createServer }), 'several firms, read only');
     } else if (process.argv.includes('--http')) {
-      const config = readHttpConfig(), acd = createClient(readConfig());
+      const config = readHttpConfig(), acd = { ...createClient(readConfig()), firm: readBrand() };
       listen(config, createHttpApp(config, { acd, createServer }), `writing ${acd.canWrite ? 'ON' : 'off'}`);
-    } else await createServer(createClient(readConfig())).connect(new StdioServerTransport());
+    } else await createServer({ ...createClient(readConfig()), firm: readBrand() }).connect(new StdioServerTransport());
   } catch (e) { console.error(`mcp-acd: ${e.message}`); process.exit(1); }
 }

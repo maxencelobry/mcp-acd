@@ -13,8 +13,8 @@ export function day(v) {
   const s = String(v ?? '');
   const fr = /^(\d{2})\/(\d{2})\/(\d{4})/.exec(s);
   const d = fr ? `${fr[3]}-${fr[2]}-${fr[1]}` : /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : '', t = Date.parse(`${d}T00:00:00Z`);
-  // 13/2025 or 30 February is no date: counting months from one would never end.
-  return t && new Date(t).toISOString().startsWith(d) ? d : null;
+  // 13/2025 or 30 February is no date: counting months from one would never end. Nor is year 1, an empty field in ACD.
+  return t && d >= '1900' && new Date(t).toISOString().startsWith(d) ? d : null;
 }
 
 /** Lines by account, by amount… Each group grows in place: copying it for every line froze the server on a large one. */
@@ -23,7 +23,11 @@ export function groupBy(list, key) {
   for (const x of list) { const k = key(x), g = groups.get(k); if (g) g.push(x); else groups.set(k, [x]); }
   return groups;
 }
-export const today = () => new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date());
+// Made once: each one holds memory that Node does not watch, and a review asked for the date at every entry line.
+const PARIS = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' });
+export const today = () => PARIS.format(new Date());
+/** Text typed by others: no longer than ACD allows, and without the invisible characters that hide or reverse words. */
+export const text = (v, max = 200) => (['string', 'number'].includes(typeof v) ? String(v) : '').slice(0, max).replace(/\p{Cf}/gu, '');
 const addDays = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
 
@@ -61,14 +65,20 @@ const accountRange = (ledger, prefix) => {
 
 export async function trialBalance(acd, dossier, { ledger = 'general', prefix, period, opening = true }) {
   const list = await acd.call(`POST /v1/compta/balance/${LEDGERS[ledger]}`, { dossier, body: filter(period, accountRange(ledger, prefix), opening) }) ?? [];
-  return list.filter(x => x.Code).map(l => ({ account: l.Code, name: l.Lib ?? '', debit: round(l.Deb), credit: round(l.Cre), balance: round(l.Deb - l.Cre) }));
+  return list.filter(x => x.Code).map(l => ({ account: text(l.Code, 40), name: text(l.Lib), debit: round(l.Deb), credit: round(l.Cre), balance: round(l.Deb - l.Cre) }));
 }
 
 const entryLine = l => ({
-  lineId: l.LigneEcritureId ?? null, account: l.Cpt, accountName: l.LibCpt ?? '', date: day(l.DteEcr), journal: l.Jnl ?? '', piece: l.Piece ?? '', label: l.LibEcr ?? '',
-  debit: round(l.DebE ?? l.DebOrg), credit: round(l.CreE ?? l.CreOrg), lettering: (l.LetN ?? '').trim(),
+  lineId: l.LigneEcritureId ?? null, account: text(l.Cpt, 40), accountName: text(l.LibCpt), date: day(l.DteEcr), journal: text(l.Jnl, 40), piece: text(l.Piece), label: text(l.LibEcr),
+  debit: round(l.DebE ?? l.DebOrg), credit: round(l.CreE ?? l.CreOrg), lettering: text(l.LetN, 40).trim(),
   dueDates: (l.Echeances ?? []).map(e => day(e.Date)).filter(Boolean).sort(),
 });
+
+const byMonth = ({ from, to }) => {
+  const out = [];
+  for (let a = from; a <= to && out.length < 36;) { const end = new Date(Date.UTC(Number(a.slice(0, 4)), Number(a.slice(5, 7)), 0)).toISOString().slice(0, 10), b = end < to ? end : to; out.push({ from: a, to: b }); a = addDays(b, 1); }
+  return out;
+};
 
 export async function ledgerLines(acd, dossier, { ledger = 'general', prefix, periods, opening = true, dueDates = false, ids = false }) {
   let accounts = accountRange(ledger, prefix);
@@ -79,10 +89,18 @@ export async function ledgerLines(acd, dossier, { ledger = 'general', prefix, pe
     accounts = { CptDebut: codes[0], CptFin: codes.at(-1) };
   }
   const lines = [];
-  for (const p of periods) {
-    const list = await acd.call(`POST /v2/compta/grandlivre/${LEDGERS[ledger]}`, { dossier, body: { ...filter(p, accounts, opening), RecupererEcheances: dueDates, RecupererEcritureId: ids } }) ?? [];
-    for (const l of list) { const x = entryLine(l); if (x.account && x.date && x.date <= p.to) lines.push(x); }
-  }
+  const read = async (p, withOpening) => {
+    let list;
+    try { list = await acd.call(`POST /v2/compta/grandlivre/${LEDGERS[ledger]}`, { dossier, body: { ...filter(p, accounts, withOpening), RecupererEcheances: dueDates, RecupererEcritureId: ids } }) ?? []; } catch (e) {
+      // The shared server bounds each answer: a large client file is then read month by month.
+      const months = e.tooLarge ? byMonth(p) : [];
+      if (months.length < 2 || months.at(-1).to < p.to) throw e;
+      for (const [i, m] of months.entries()) await read(m, withOpening && !i);
+      return;
+    }
+    for (const l of list) { const x = entryLine(l); if (x.account && x.date && x.date <= p.to && (withOpening || x.date >= p.from)) lines.push(x); }
+  };
+  for (const p of periods) await read(p, opening);
   return lines;
 }
 
@@ -123,11 +141,12 @@ export async function keyFigures(acd, dossier, count = 3) {
   return { accounts: 'revenue 70, income 7, expenses 6, bank and cash 512 514 517 53', years: out };
 }
 
-export async function comparePeriods(acd, dossier, { prefix = '6', before, after, top = 10 }) {
+/** `known`: the entry lines of the later period, when they were already read. */
+export async function comparePeriods(acd, dossier, { prefix = '6', before, after, top = 10, known }) {
   const years = await fiscalYears(acd, dossier);
   // Movements only: opening balances explain no change.
   const read = async p => (await ledgerLines(acd, dossier, { prefix, periods: split(years, p.from, p.to), opening: false })).filter(l => l.journal !== 'AN');
-  const lines = { before: await read(before), after: await read(after) };
+  const lines = { before: await read(before), after: known ? known.filter(l => l.account.startsWith(prefix) && l.journal !== 'AN') : await read(after) };
   const net = l => l.debit - l.credit, accounts = new Map();
   for (const side of ['before', 'after']) for (const l of lines[side]) {
     const a = accounts.get(l.account) ?? { account: l.account, name: l.accountName, before: 0, after: 0 };
@@ -208,7 +227,8 @@ export async function possibleDuplicates(acd, dossier, { from, to, minimum = 50,
 
 export async function vatReturns(acd, dossier, { from, to }) {
   const periods = split(await fiscalYears(acd, dossier), from, to), returns = [];
-  const list = await acd.call('GET /v1/compta/declarations/tva', { dossier, query: { dateDebut: periods[0].from, dateFin: periods.at(-1).to } }) ?? [];
+  const answer = await acd.call('GET /v1/compta/declarations/tva', { dossier, query: { dateDebut: periods[0].from, dateFin: periods.at(-1).to } });
+  const list = [answer ?? []].flat(); // ACD's own description gives a single return, its server a list
   for (const d of list) returns.push({
     month: `${d.Annee}-${String(d.Mois).padStart(2, '0')}`, regime: d.Regime ?? '', salesExclVat: round(d.HorsTaxe), collected: round(d.TvaCollectee), deductible: round(d.TvaDeductible),
     toPay: round(d.APayer), creditCarried: round(d.AReporter), printed: Boolean(d.Edite), sent: Boolean(d.Teletransmis), booked: Boolean(d.Comptabilise),
@@ -217,8 +237,8 @@ export async function vatReturns(acd, dossier, { from, to }) {
 }
 
 export async function clientFiles(acd, search = '', limit = 50) {
-  const plain = s => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-  const card = d => ({ code: d.Code, name: [d.Nom, d.Prenom].filter(Boolean).join(' '), siret: d.SIRET ?? '', city: d.Ville ?? '' });
+  const plain = s => text(s, 800).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const card = d => ({ code: text(d.Code, 40), name: [text(d.Nom), text(d.Prenom)].filter(Boolean).join(' '), siret: text(d.SIRET, 40), city: text(d.Ville) });
   if (acd.singleFile) return { total: 1, files: [card(await acd.call('GET /v1/sessions/dossier'))], note: 'An ACD API key opens a single client file.' };
   // The card alone is kept: a page of 500 files holds far more than is shown.
   const cards = list => list.filter(d => d.Genre?.Client !== false).map(card);
@@ -231,6 +251,6 @@ export async function clientFiles(acd, search = '', limit = 50) {
     }
   } catch { all = cards(await acd.call('GET /v1/dossiers') ?? []); } // an older i-Suite has no v2
   const words = plain(search).split(/\s+/).filter(Boolean);
-  const seen = all.filter(d => words.every(w => plain(`${d.code} ${d.name} ${d.siret} ${d.city}`).includes(w)));
+  const seen = all.filter(d => { if (!words.length) return true; const card = plain(`${d.code} ${d.name} ${d.siret} ${d.city}`); return words.every(w => card.includes(w)); });
   return { total: seen.length, files: seen.slice(0, limit), ...(seen.length > limit ? { note: `First ${limit} only: narrow the search.` } : {}) };
 }

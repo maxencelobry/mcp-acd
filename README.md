@@ -28,10 +28,14 @@ Analyse a client file, review it before closing, scan a whole portfolio, and boo
 
 The connector already runs at `https://acd.maxencelobry.tech/mcp`.
 
+**[Try it on an invented firm](https://acd.maxencelobry.tech/demo)** first: no code and no ACD needed (page in French).
+
 1. Get an access code: [see the offer and book a call](https://maxencelobry.tech/acd/) (page in French).
 2. **[Add it to Claude](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=ACD&connectorUrl=https%3A%2F%2Facd.maxencelobry.tech%2Fmcp)**, or paste the address in your assistant's connector settings.
 3. A sign-in page opens. Type your access code, the address of your ACD (copy it from your browser when ACD is open), and an [API user or an API key](#which-access-to-use).
 4. Ask your first question, for example *"Review this file before closing."*
+
+New to ACD's API? [This guide](https://acd.maxencelobry.tech/guide) shows how to create the access, step by step (in French).
 
 The access code belongs to your firm and only opens the service: it gives no access to any ACD by itself. Each person also needs an ACD access of their own, and sees only what that access opens. If the subscription ends, the code is removed and the connection stops at once.
 

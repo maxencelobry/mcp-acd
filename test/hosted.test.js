@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, writeFile } from 'node:fs/promises';
 import { createServer as createNode, request as plain } from 'node:http';
-import { createServer as createTcp } from 'node:net';
+import { connect as connectTcp, createServer as createTcp } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after, before } from 'node:test';
+import { gzipSync } from 'node:zlib';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { hostedAccess, isPublicAddress, mayGoBackTo, newCode, newFirm, publicFetch, publicLookup, readFirms, readHostedConfig } from '../server/hosted.js';
+import { fileName, hostedAccess, isPublicAddress, mayGoBackTo, newCode, newFirm, publicFetch, publicLookup, readFirms, readHostedConfig } from '../server/hosted.js';
 import { createHttpApp, sealer, sender } from '../server/http.js';
 import { createServer } from '../server/index.js';
 
@@ -127,11 +128,11 @@ test('the page opens the whole ACD by default, and says where a lone key goes', 
 async function crowded(acd, options = {}) {
   const firms = { active: id => id !== 'gone', byCode: () => null }, web = createNode((q, r) => app(q, r));
   await new Promise(done => web.listen(0, '127.0.0.1', done));
-  const at = `http://127.0.0.1:${web.address().port}`, access = hostedAccess({ firms }, { send: acd, ...options }), app = createHttpApp({ secret: SECRET, publicUrl: at }, { access, createServer });
+  const at = `http://127.0.0.1:${web.address().port}`, access = hostedAccess({ firms }, { send: acd, queue: 300, ...options }), app = createHttpApp({ secret: SECRET, publicUrl: at }, { access, createServer });
   const token = (firm, more = { key: 'k' }) => sealer(SECRET).sign('access', { clientId: 'c', grant: { firm, url: `https://${firm}.test/cnx`, ...more } }, 600);
   const post = (t, body, more = {}) => fetch(`${at}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${t}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify(body), ...more });
   const tool = (name, args = {}, id = 1) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
-  return { access, token, post, tool, close: () => { web.closeAllConnections(); web.close(); } };
+  return { at, access, token, post, tool, close: () => { web.closeAllConnections(); web.close(); } };
 }
 const answer = (d, more = {}) => new Response(typeof d === 'string' ? d : JSON.stringify(d), { headers: { 'content-type': 'application/json' }, ...more });
 const never = signal => new Promise((_, no) => signal.addEventListener('abort', () => no(new Error('aborted'))));
@@ -252,4 +253,138 @@ test('the pages: the button for Claude carries the address, and nothing is loade
   for (const p of [html, await (await fetch(`${url}/confidentialite`)).text(), await opened(await register())]) assert.ok(!/<script|src=|@import|url\((?!data:)/.test(p));
   const meta = await (await fetch(`${url}/.well-known/oauth-authorization-server`)).json();
   assert.ok(meta.issuer === url && meta.authorization_response_iss_parameter_supported);
+});
+
+test('an access asked for another server is refused: a trap could otherwise borrow our page', async () => {
+  const client = await register(), query = resource => `${url}/authorize?${new URLSearchParams({ response_type: 'code', client_id: client.client_id, redirect_uri: BACK, code_challenge: challenge, code_challenge_method: 'S256', state: 's', resource })}`;
+  const refused = await fetch(query('https://evil.test/mcp'), { redirect: 'manual' });
+  const back = new URL(refused.headers.get('location'));
+  assert.deepEqual([refused.status, back.searchParams.get('error'), back.searchParams.get('iss')], [302, 'invalid_target', url]);
+  const html = await (await fetch(query(`${url}/mcp`))).text();
+  const approved = await fetch(`${url}/approve`, form({ request: requestIn(html), way: 'key', ...A }, '9.1.1.1'));
+  assert.equal(approved.status, 302, /role="alert">([^<]*)/.exec(await approved.clone().text())?.[1]);
+  const code = new URL(approved.headers.get('location')).searchParams.get('code');
+  const token = more => fetch(`${url}/token`, form({ client_id: client.client_id, ...more })), first = { grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: BACK };
+  assert.equal((await token({ ...first, resource: 'https://evil.test/mcp' })).status, 400);
+  const t = await (await token({ ...first, resource: `${url}/mcp` })).json(), again = { grant_type: 'refresh_token', refresh_token: t.refresh_token };
+  assert.equal((await token({ ...again, resource: 'https://evil.test/mcp' })).status, 400);
+  assert.equal((await token({ ...again, resource: `${url}/mcp` })).status, 200);
+});
+
+test('requests dropped while their body is being read give their places back', async () => {
+  const s = await crowded(() => answer([])), at = new URL(s.at), body = gzipSync(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { x: 'x'.repeat(150_000) } }));
+  await Promise.all(Array.from({ length: 150 }, () => new Promise(done => {
+    const c = connectTcp(at.port, at.hostname, () => { c.write(`POST /mcp HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${s.token('a')}\r\ncontent-type: application/json\r\ncontent-encoding: gzip\r\ncontent-length: ${body.length}\r\n\r\n`); c.end(body, () => c.destroy()); });
+    c.on('error', () => {}).on('close', done);
+  })));
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal((await s.post(s.token('a'), { jsonrpc: '2.0', id: 1, method: 'tools/list' })).status, 200);
+  s.close();
+});
+
+test('a trial code works to the end of its last day, then stops, access included', async () => {
+  const day = n => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10), code = newCode(), trial = newFirm('Essai', code, undefined, 14);
+  assert.equal(trial.until, day(14));
+  for (const bad of [0, -1, 1.5, 9999]) assert.throws(() => newFirm('x', code, undefined, bad), /number of days/);
+  await writeFile(file, JSON.stringify([{ ...trial, until: day(0) }, a, b]));
+  const t = await tokensFor({ ...A, code });
+  await (await connect(t.access_token)).close();
+  await writeFile(file, JSON.stringify([{ ...trial, until: day(-1) }, a, b]));
+  await assert.rejects(connect(t.access_token));
+  assert.equal((await fetch(`${url}/token`, form({ grant_type: 'refresh_token', client_id: t.client.client_id, refresh_token: t.refresh_token }))).status, 400);
+  assert.match(await (await approve(await register(), { ...A, code }, '9.2.2.2')).text(), /s’est terminé le \d\d\/\d\d\/\d{4}/);
+  await writeFile(file, JSON.stringify([a, b]));
+});
+
+test('the demo needs no code, opens the demo only, and exists only where it is switched on', async () => {
+  const off = hostedAccess({ firms: readFirms(file) }, { send });
+  await assert.rejects(off.enter({ demo: '1' }), /code d’accès/);
+  assert.equal(off.active({ firm: 'demo', url: '' }), false);
+  const lines = [], on = hostedAccess({ firms: readFirms(file), demo: 'https://demo.test/cnx' }, { send, log: x => lines.push(x) });
+  const grant = await on.enter({ demo: '1', url: 'https://a.test/cnx', key: 'key-a' });
+  assert.deepEqual(grant, { firm: 'demo', url: 'https://demo.test/cnx', user: 'demo', password: 'demo' });
+  assert.deepEqual([on.active(grant), on.active({ ...grant, url: 'https://a.test/cnx' }), off.active(grant)], [true, false, false]);
+  const places = []; for (let p; (p = await on.task(grant, () => true)); ) places.push(p);
+  assert.equal(places.length, 30);
+  const theirs = await on.task({ firm: a.id }, () => true);
+  assert.ok(theirs, 'the real firms keep their places');
+  for (const p of [...places, theirs]) p.end();
+  on.entered({ ...grant, firm: a.id, key: 'secret-key' }, 'Claude"\n\u001b[31m', '1.2.3.4');
+  assert.deepEqual(lines, [`firm=${a.id} connected with="Claude31m" access=key ip=1.2.3.4`]);
+  assert.ok(!(await opened(await register())).includes('Ouvrir la démo'));
+  assert.equal((await fetch(`${url}/demo`)).status, 404);
+  assert.equal((await fetch(`${url}/guide`)).status, 200);
+});
+
+test('a full firm waits a moment for a place instead of being refused', async () => {
+  const s = await crowded(async () => { await new Promise(r => setTimeout(r, 30)); return answer([]); }, { queue: 10_000 });
+  const all = await Promise.all(Array.from({ length: 30 }, (_, i) => s.post(s.token('a', { key: `k${i % 10}` }), s.tool('fiscal_years', {}, i))));
+  assert.deepEqual([...new Set(all.map(r => r.status))], [200]);
+  s.close();
+});
+
+test('an answer that comes after its asker left is not counted for ever', async () => {
+  // Opening a client file is never cut halfway: its answer comes back once the question is over.
+  const s = await crowded(async u => (u.includes('authentification') ? answer({ UUID: 'u' }) : (await new Promise(r => setTimeout(r, 400)), answer(`"${'x'.repeat(11 * 1024 * 1024)}"`))));
+  for (let round = 0; round < 2; round++) {
+    const leave = new AbortController(), asks = Array.from({ length: 8 }, (_, i) => s.post(s.token('a', { user: `u${i}`, password: 'p' }), s.tool('fiscal_years', { dossier: 'D' }, i), { signal: leave.signal }).catch(() => {}));
+    await new Promise(r => setTimeout(r, 200));
+    leave.abort();
+    await Promise.all(asks);
+    await new Promise(r => setTimeout(r, 600));
+  }
+  const t = await s.access.task({ firm: 'a' }, () => false);
+  assert.doesNotThrow(() => t.take(79 * 1024 * 1024));
+  t.end();
+  assert.throws(() => t.take(1), /stopped/);
+  s.close();
+});
+
+test('one firm cannot fill what is shared, nor exhaust the memory with an answer full of brackets', async () => {
+  const s = await crowded(u => (u.includes('//a.test') ? answer(`[${'{},'.repeat(1_500_000)}{}]`) : answer([{ DateDebut: '2026-01-01', DateFin: '2026-12-31' }])));
+  assert.match(await (await s.post(s.token('a'), s.tool('fiscal_years'))).text(), /too large/);
+  const held = [];
+  for (let i = 0; i < 4; i++) { const t = await s.access.task({ firm: 'a' }, () => false); held.push(t); try { t.take(30 * 1024 * 1024); } catch (e) { assert.match(e.message, /busy/); } }
+  assert.match(await (await s.post(s.token('b'), s.tool('fiscal_years'))).text(), /2026-12-31/);
+  held.forEach(t => t.end());
+  s.close();
+});
+
+test('an ACD that sends an endless name for a session is not kept', async () => {
+  const s = await crowded(() => answer({ UUID: 'x'.repeat(5000) }));
+  assert.match(await (await s.post(s.token('a', { user: 'u', password: 'p' }), s.tool('list_client_files'))).text(), /does not answer/);
+  s.close();
+});
+
+test('an answer cut into single bytes, one that stalls, and the share of each firm', async () => {
+  const tcp = createNode((q, r) => { if (q.url === '/bytes') { for (let i = 0; i < 20_000; i++) r.write('x'); r.end(); } else { r.writeHead(200); r.write(Buffer.alloc(9 * 1024 * 1024)); if (q.url === '/end') r.end(); } });
+  await new Promise(done => tcp.listen(0, '127.0.0.1', done));
+  const request = (u, o, back) => plain({ ...o, host: '127.0.0.1', port: tcp.address().port, path: u.pathname, agent: false, lookup: undefined }, back), get = (path, who, signal) => publicFetch(`https://a.test${path}`, { method: 'GET', who, signal }, { request });
+  assert.equal((await (await get('/bytes', 'a')).arrayBuffer()).byteLength, 20_000);
+  const stop = new AbortController(), stalled = [1, 2, 3].map(() => get('/stall', 'a', stop.signal).then(() => 'read', e => e.code));
+  await new Promise(r => setTimeout(r, 400));
+  assert.equal((await (await get('/end', 'b')).arrayBuffer()).byteLength, 9 * 1024 * 1024, 'another firm still reads');
+  stop.abort();
+  assert.ok((await Promise.all(stalled)).includes('BUSY'));
+  assert.equal((await (await get('/end', 'a')).arrayBuffer()).byteLength, 9 * 1024 * 1024, 'given back');
+  tcp.closeAllConnections(); tcp.close();
+});
+
+test('places come back when questions are queued on one connection that is then cut', async () => {
+  const s = await crowded((u, { signal }) => never(signal)), at = new URL(s.at), body = JSON.stringify(s.tool('fiscal_years'));
+  await new Promise(done => {
+    const c = connectTcp(at.port, at.hostname, () => { c.write(`POST /mcp HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${s.token('a')}\r\naccept: application/json, text/event-stream\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\n\r\n${body}`.repeat(10)); setTimeout(() => c.destroy(), 300); });
+    c.on('error', () => {}).on('close', done);
+  });
+  await new Promise(r => setTimeout(r, 200));
+  const free = []; for (let i = 0; i < 10; i++) free.push(await s.access.task({ firm: 'a' }, () => true));
+  assert.ok(free.every(Boolean));
+  free.forEach(t => t.end());
+  s.close();
+});
+
+test('the name of a file keeps its extension, and hides nothing', () => {
+  assert.equal(fileName(`Point d’activité ${'x'.repeat(200)}.hta 2026.html`).slice(-5), '.html');
+  assert.equal(fileName('fac\u202Elmth.exe'), 'fac_lmth.exe');
+  assert.doesNotThrow(() => encodeURIComponent(fileName('a\ud800.html')));
 });

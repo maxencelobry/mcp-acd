@@ -1,6 +1,6 @@
 {
   "name": "mcp-acd",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Analyse, review and keep ACD (i-Suite Expert) accounting files from Claude. Unofficial.",
   "author": {
     "name": "Maxence Lobry",

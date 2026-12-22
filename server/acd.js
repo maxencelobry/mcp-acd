@@ -16,7 +16,7 @@ export class AcdError extends Error {}
 
 // With an API user, ACD answers for the client file opened last, by whoever asked last. Only what belongs to the whole
 // firm may be asked without naming one: a colleague's file would come back otherwise.
-const WHOLE_FIRM = /^[A-Z]+ \/v\d\/(dossiers|cabinets|collaborateurs|activites|formes_juridiques|genres|titres|prestations|missions|plannings|factures|correspondants|relations)(\/|$)/;
+const WHOLE_FIRM = /^[A-Z]+ \/v\d\/(dossiers|cabinets|collaborateurs|activites|formes_juridiques|genres|titres|prestations|plannings|factures|correspondants|relations)(\/|$)/;
 
 // Claude Desktop leaves "${user_config.x}" untouched when an optional setting is empty.
 const setting = v => (v && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : '');
@@ -46,10 +46,16 @@ function buildPath(operation, params = {}, query = {}) {
   return path + (q.size ? `?${q}` : '');
 }
 
+/** How many values an answer holds: a small one made of nothing but brackets would fill the memory once decoded. */
+const MOST = 1_200_000, ROW = 20; // a full entry line holds about 26
+const valuesIn = bytes => { let n = 0; for (let i = 0; i < bytes.length; i++) { const c = bytes[i]; if (c === 44 || c === 91 || c === 123) n++; } return n; };
+const tooLarge = () => Object.assign(new AcdError('This answer is too large to be read at once. Ask for a shorter period, or for fewer accounts.'), { tooLarge: true });
+
 const acdMessage = data => {
   const parts = [data?.listeErreurs, data?.Erreurs].flat().filter(Boolean).map(e => e.Description ?? e.Erreur);
-  return [...parts, data?.description, data?.Description, data?.Message, typeof data === 'string' ? data : ''].filter(x => typeof x === 'string' && x).join(' / ').slice(0, 500);
+  return [...parts, data?.description, data?.Description, data?.Message, typeof data === 'string' ? data : ''].filter(x => typeof x === 'string' && x).join(' / ').slice(0, 500).replace(/\p{Cf}/gu, '');
 };
+const quoted = data => { const m = acdMessage(data); return m ? `Text sent by ACD: "${m}"` : ''; };
 
 export function createClient(config, { fetch: send = fetch, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
   let uuid = null, current = null, refused = null;
@@ -77,7 +83,7 @@ export function createClient(config, { fetch: send = fetch, sleep = ms => new Pr
 
   // `task` comes from the shared server only (hosted.js): who is waiting for the answer, and how much they may read.
   // `whole` is for a request that must not be cut halfway: ACD could apply it after the next one.
-  async function http(method, path, { body, form, headers, retry, raw, task, whole }) {
+  async function http(method, path, { body, form, headers, retry, raw, task, whole, max = (raw ? 25 : 12) * 1024 * 1024 }) {
     for (let attempt = 0; ; attempt++) {
       let r, bytes;
       if (task?.signal.aborted) throw stopped();
@@ -88,33 +94,44 @@ export function createClient(config, { fetch: send = fetch, sleep = ms => new Pr
           body: form ?? (body === undefined ? undefined : JSON.stringify(body)),
           redirect: 'error', // the key never follows a redirect to another address
           signal: AbortSignal.any([AbortSignal.timeout(form ? 120_000 : 30_000), ...(task && !whole ? [task.signal] : [])]),
-          max: (raw ? 25 : 12) * 1024 * 1024, // read by publicFetch only
+          max, who: task?.firm, // read by publicFetch only
         });
         bytes = Buffer.from(await r.arrayBuffer());
-      } catch {
+      } catch (e) {
         if (task?.signal.aborted) throw stopped();
+        if (e?.code === 'TOO_LARGE') throw tooLarge();
         if (retry && attempt < 2) { await sleep(1000 * (attempt + 1)); continue; }
         // A write that got no answer may still have gone through: sending it again could book it twice.
-        throw new AcdError(retry ? 'The ACD server does not answer. Check the address, or try again in a moment.' : 'ACD did not answer, so it is unknown whether this was written. Read the data back before trying again.');
+        throw Object.assign(new AcdError(e?.code === 'BUSY' ? 'The server is busy. Try again in a moment.' : retry ? 'The ACD server does not answer. Check the address, or try again in a moment.' : 'ACD did not answer, so it is unknown whether this was written. Read the data back before trying again.'), { unanswered: true });
       }
       task?.take(bytes.length);
-      const text = /json|text/.test(r.headers.get('content-type') ?? '') ? bytes.toString('utf8') : '';
+      const text = !(raw && r.status === 200) && /json|text/.test(r.headers.get('content-type') ?? '') ? bytes.toString('utf8') : '';
+      const values = task && text ? valuesIn(bytes) : 0;
+      if (values > MOST) throw tooLarge();
       let data = null;
       try { data = text ? JSON.parse(text) : null; } catch { data = text.slice(0, 500); }
+      if (task && text) {
+        const weight = Math.max(values, Array.isArray(data) ? data.length * ROW : 0);
+        if (weight > MOST) throw tooLarge();
+        task.weigh(weight);
+      }
       // A firm's overloaded server answers 400 for no reason, then accepts the same request: ask again. Not so for the
       // 400s that mean something (period refused, dossier not shared), which would come back unchanged.
-      const passing = [429, 502, 503, 504].includes(r.status) || (r.status === 400 && !/date|initialis|incorrect|authentif/i.test(text));
-      if (retry && passing && attempt < 2) { await sleep(1000 * (attempt + 1)); continue; }
+      if (retry && passing({ status: r.status, text }) && attempt < 2) { await sleep(1000 * (attempt + 1)); continue; }
       return { status: r.status, data, text, bytes, headers: r.headers };
     }
   }
 
-  async function logIn() {
+  const passing = ({ status, text }) => [429, 502, 503, 504].includes(status) || (status === 400 && !/date|initialis|incorrect|authentif/i.test(text));
+  const silent = () => new AcdError('The ACD server does not answer. Check the address, or try again in a moment.');
+
+  async function logIn(task) {
     // Five wrong passwords lock the ACD user for ten minutes: a refused login is never tried again by itself.
     if (refused) throw refused;
-    const r = await http('POST', '/v1/authentification', { body: { Identifiant: config.user, MotDePasse: config.password }, retry: false }).catch(() => { throw new AcdError('The ACD server does not answer. Check the address, or try again in a moment.'); });
+    const r = await http('POST', '/v1/authentification', { body: { Identifiant: config.user, MotDePasse: config.password }, retry: false, task, max: 64 * 1024 }).catch(e => { throw e.unanswered ? silent() : e; });
     if (r.status === 404) throw new AcdError('No ACD API at this address. Check the server and the connection reference (CNX).');
     if (r.status >= 500) throw new AcdError('The ACD server is not working properly. Try again in a moment.');
+    if (r.status === 200 && r.data?.UUID && !(typeof r.data.UUID === 'string' && r.data.UUID.length <= 300)) throw silent(); // kept in memory for as long as the access is used
     if (r.status !== 200 || !r.data?.UUID) throw (refused = new AcdError('ACD refuses this login or password. Fix them in the settings, then restart.'));
     uuid = r.data.UUID;
     current = null;
@@ -132,20 +149,28 @@ export function createClient(config, { fetch: send = fetch, sleep = ms => new Pr
     return oneByOne(async () => {
       for (let attempt = 0; ; attempt++) {
         if (!config.key) {
-          if (!uuid) await logIn();
+          if (!uuid) await logIn(task);
           if (dossier && dossier !== current) {
             current = null; // unknown until ACD answers
-            const s = await http('POST', '/v1/sessions/dossier', { body: dossier, headers: { UUID: uuid }, retry: true, task, whole: true });
+            // Never asked again on the same session: ACD could carry out the first request late, after another client
+            // file was opened, and the next reading would be of the wrong one.
+            const s = await http('POST', '/v1/sessions/dossier', { body: dossier, headers: { UUID: uuid }, retry: false, task, whole: true }).catch(e => { uuid = null; if (task?.signal.aborted) throw e; return null; });
+            if (!s || passing(s)) {
+              uuid = null;
+              if (attempt >= 2) throw silent();
+              await sleep(1000 * (attempt + 1));
+              continue;
+            }
             if (s.status === 401 && attempt === 0) { uuid = null; continue; } // the session expired
             if (s.status !== 200) throw new AcdError(`Client file "${dossier}" was not found, or this access cannot see it.`);
             current = dossier;
           }
         }
-        const r = await http(method, path, { body, form, headers: config.key ? { 'X-API-KEY': config.key } : { UUID: uuid }, retry: !known.write, raw, task });
+        const r = await http(method, path, { body, form, headers: config.key ? { 'X-API-KEY': config.key } : { UUID: uuid }, retry: !known.write, raw, task }).catch(e => { if (!e.tooLarge) uuid = null; throw e; }); // without an answer, the session is in an unknown state
         if (raw && r.status === 200) return { bytes: r.bytes, headers: r.headers };
         if (r.status === 200 || r.status === 201) {
           // ACD can answer 200 and still have refused the entry: codeRetour and the error list say so.
-          if (known.write && [r.data?.listeErreurs, r.data?.Erreurs].flat().filter(Boolean).length) throw new AcdError(`ACD refused: ${acdMessage(r.data)}`);
+          if (known.write && [r.data?.listeErreurs, r.data?.Erreurs].flat().filter(Boolean).length) throw new AcdError(`ACD refused this. ${quoted(r.data)}`.trim());
           if (r.data === null && r.bytes.length && !known.write) throw new AcdError('This operation answers with a file: use download_file.');
           return r.data;
         }
@@ -155,10 +180,10 @@ export function createClient(config, { fetch: send = fetch, sleep = ms => new Pr
         if (r.status === 401 || r.status === 403) throw new AcdError(config.key ? 'ACD refuses this API key: revoked, expired or mistyped.' : 'ACD refuses this operation: check the rights of the API user.');
         if (/initialis/i.test(r.text)) throw new AcdError('This client file is not shared on i-Suite Expert: turn sharing on in Comptabilité Expert (i-Suite Expert menu, Gestion du partage).');
         if (!known.write && r.status === 400 && /date/i.test(r.text)) throw new AcdError('ACD refuses this period for this client file.');
-        throw new AcdError(`ACD refused ${operation} (HTTP ${r.status}). ${/<html/i.test(r.text) ? '' : acdMessage(r.data)}`.trim());
+        throw new AcdError(`ACD refused ${operation} (HTTP ${r.status}). ${/<html/i.test(r.text) ? '' : quoted(r.data)}`.trim());
       }
     }, task?.signal);
   };
 
-  return { call, mustName, singleFile: Boolean(config.key), canWrite: config.write, folder: config.folder };
+  return { call, mustName, singleFile: Boolean(config.key), canWrite: config.write, folder: config.folder, memo: {} };
 }

@@ -84,10 +84,10 @@ var require_code = __commonJS({
       }
       get names() {
         var _a3;
-        return (_a3 = this._names) !== null && _a3 !== void 0 ? _a3 : this._names = this._items.reduce((names, c) => {
+        return (_a3 = this._names) !== null && _a3 !== void 0 ? _a3 : this._names = this._items.reduce((names2, c) => {
           if (c instanceof Name)
-            names[c.str] = (names[c.str] || 0) + 1;
-          return names;
+            names2[c.str] = (names2[c.str] || 0) + 1;
+          return names2;
         }, {});
       }
     };
@@ -413,11 +413,11 @@ var require_codegen = __commonJS({
         const rhs = this.rhs === void 0 ? "" : ` = ${this.rhs}`;
         return `${varKind} ${this.name}${rhs};` + _n;
       }
-      optimizeNames(names, constants2) {
-        if (!names[this.name.str])
+      optimizeNames(names2, constants2) {
+        if (!names2[this.name.str])
           return;
         if (this.rhs)
-          this.rhs = optimizeExpr(this.rhs, names, constants2);
+          this.rhs = optimizeExpr(this.rhs, names2, constants2);
         return this;
       }
       get names() {
@@ -434,15 +434,15 @@ var require_codegen = __commonJS({
       render({ _n }) {
         return `${this.lhs} = ${this.rhs};` + _n;
       }
-      optimizeNames(names, constants2) {
-        if (this.lhs instanceof code_1.Name && !names[this.lhs.str] && !this.sideEffects)
+      optimizeNames(names2, constants2) {
+        if (this.lhs instanceof code_1.Name && !names2[this.lhs.str] && !this.sideEffects)
           return;
-        this.rhs = optimizeExpr(this.rhs, names, constants2);
+        this.rhs = optimizeExpr(this.rhs, names2, constants2);
         return this;
       }
       get names() {
-        const names = this.lhs instanceof code_1.Name ? {} : { ...this.lhs.names };
-        return addExprNames(names, this.rhs);
+        const names2 = this.lhs instanceof code_1.Name ? {} : { ...this.lhs.names };
+        return addExprNames(names2, this.rhs);
       }
     };
     var AssignOp = class extends Assign {
@@ -498,8 +498,8 @@ var require_codegen = __commonJS({
       optimizeNodes() {
         return `${this.code}` ? this : void 0;
       }
-      optimizeNames(names, constants2) {
-        this.code = optimizeExpr(this.code, names, constants2);
+      optimizeNames(names2, constants2) {
+        this.code = optimizeExpr(this.code, names2, constants2);
         return this;
       }
       get names() {
@@ -528,20 +528,20 @@ var require_codegen = __commonJS({
         }
         return nodes.length > 0 ? this : void 0;
       }
-      optimizeNames(names, constants2) {
+      optimizeNames(names2, constants2) {
         const { nodes } = this;
         let i = nodes.length;
         while (i--) {
           const n = nodes[i];
-          if (n.optimizeNames(names, constants2))
+          if (n.optimizeNames(names2, constants2))
             continue;
-          subtractNames(names, n.names);
+          subtractNames(names2, n.names);
           nodes.splice(i, 1);
         }
         return nodes.length > 0 ? this : void 0;
       }
       get names() {
-        return this.nodes.reduce((names, n) => addNames(names, n.names), {});
+        return this.nodes.reduce((names2, n) => addNames(names2, n.names), {});
       }
     };
     var BlockNode = class extends ParentNode {
@@ -586,20 +586,20 @@ var require_codegen = __commonJS({
           return void 0;
         return this;
       }
-      optimizeNames(names, constants2) {
+      optimizeNames(names2, constants2) {
         var _a3;
-        this.else = (_a3 = this.else) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants2);
-        if (!(super.optimizeNames(names, constants2) || this.else))
+        this.else = (_a3 = this.else) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names2, constants2);
+        if (!(super.optimizeNames(names2, constants2) || this.else))
           return;
-        this.condition = optimizeExpr(this.condition, names, constants2);
+        this.condition = optimizeExpr(this.condition, names2, constants2);
         return this;
       }
       get names() {
-        const names = super.names;
-        addExprNames(names, this.condition);
+        const names2 = super.names;
+        addExprNames(names2, this.condition);
         if (this.else)
-          addNames(names, this.else.names);
-        return names;
+          addNames(names2, this.else.names);
+        return names2;
       }
     };
     If.kind = "if";
@@ -614,10 +614,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.iteration})` + super.render(opts);
       }
-      optimizeNames(names, constants2) {
-        if (!super.optimizeNames(names, constants2))
+      optimizeNames(names2, constants2) {
+        if (!super.optimizeNames(names2, constants2))
           return;
-        this.iteration = optimizeExpr(this.iteration, names, constants2);
+        this.iteration = optimizeExpr(this.iteration, names2, constants2);
         return this;
       }
       get names() {
@@ -638,8 +638,8 @@ var require_codegen = __commonJS({
         return `for(${varKind} ${name}=${from}; ${name}<${to}; ${name}++)` + super.render(opts);
       }
       get names() {
-        const names = addExprNames(super.names, this.from);
-        return addExprNames(names, this.to);
+        const names2 = addExprNames(super.names, this.from);
+        return addExprNames(names2, this.to);
       }
     };
     var ForIter = class extends For {
@@ -653,10 +653,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.varKind} ${this.name} ${this.loop} ${this.iterable})` + super.render(opts);
       }
-      optimizeNames(names, constants2) {
-        if (!super.optimizeNames(names, constants2))
+      optimizeNames(names2, constants2) {
+        if (!super.optimizeNames(names2, constants2))
           return;
-        this.iterable = optimizeExpr(this.iterable, names, constants2);
+        this.iterable = optimizeExpr(this.iterable, names2, constants2);
         return this;
       }
       get names() {
@@ -698,20 +698,20 @@ var require_codegen = __commonJS({
         (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNodes();
         return this;
       }
-      optimizeNames(names, constants2) {
+      optimizeNames(names2, constants2) {
         var _a3, _b;
-        super.optimizeNames(names, constants2);
-        (_a3 = this.catch) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants2);
-        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names, constants2);
+        super.optimizeNames(names2, constants2);
+        (_a3 = this.catch) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names2, constants2);
+        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names2, constants2);
         return this;
       }
       get names() {
-        const names = super.names;
+        const names2 = super.names;
         if (this.catch)
-          addNames(names, this.catch.names);
+          addNames(names2, this.catch.names);
         if (this.finally)
-          addNames(names, this.finally.names);
-        return names;
+          addNames(names2, this.finally.names);
+        return names2;
       }
     };
     var Catch = class extends BlockNode {
@@ -995,15 +995,15 @@ var require_codegen = __commonJS({
       }
     };
     exports.CodeGen = CodeGen;
-    function addNames(names, from) {
+    function addNames(names2, from) {
       for (const n in from)
-        names[n] = (names[n] || 0) + (from[n] || 0);
-      return names;
+        names2[n] = (names2[n] || 0) + (from[n] || 0);
+      return names2;
     }
-    function addExprNames(names, from) {
-      return from instanceof code_1._CodeOrName ? addNames(names, from.names) : names;
+    function addExprNames(names2, from) {
+      return from instanceof code_1._CodeOrName ? addNames(names2, from.names) : names2;
     }
-    function optimizeExpr(expr, names, constants2) {
+    function optimizeExpr(expr, names2, constants2) {
       if (expr instanceof code_1.Name)
         return replaceName(expr);
       if (!canOptimize(expr))
@@ -1019,18 +1019,18 @@ var require_codegen = __commonJS({
       }, []));
       function replaceName(n) {
         const c = constants2[n.str];
-        if (c === void 0 || names[n.str] !== 1)
+        if (c === void 0 || names2[n.str] !== 1)
           return n;
-        delete names[n.str];
+        delete names2[n.str];
         return c;
       }
       function canOptimize(e) {
-        return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants2[c.str] !== void 0);
+        return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names2[c.str] === 1 && constants2[c.str] !== void 0);
       }
     }
-    function subtractNames(names, from) {
+    function subtractNames(names2, from) {
       for (const n in from)
-        names[n] = (names[n] || 0) - (from[n] || 0);
+        names2[n] = (names2[n] || 0) - (from[n] || 0);
     }
     function not(x) {
       return typeof x == "boolean" || typeof x == "number" || x === null ? !x : (0, code_1._)`!${par(x)}`;
@@ -1228,7 +1228,7 @@ var require_names = __commonJS({
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
-    var names = {
+    var names2 = {
       // validation function arguments
       data: new codegen_1.Name("data"),
       // data passed to validation function
@@ -1257,7 +1257,7 @@ var require_names = __commonJS({
       jsonLen: new codegen_1.Name("jsonLen"),
       jsonPart: new codegen_1.Name("jsonPart")
     };
-    exports.default = names;
+    exports.default = names2;
   }
 });
 
@@ -4684,7 +4684,7 @@ var require_core = __commonJS({
       errorsText(errors = this.errors, { separator = ", ", dataVar = "data" } = {}) {
         if (!errors || errors.length === 0)
           return "No errors";
-        return errors.map((e) => `${dataVar}${e.instancePath} ${e.message}`).reduce((text, msg) => text + separator + msg);
+        return errors.map((e) => `${dataVar}${e.instancePath} ${e.message}`).reduce((text2, msg) => text2 + separator + msg);
       }
       $dataMetaSchema(metaSchema, keywordsJsonPointers) {
         const rules = this.RULES.all;
@@ -23149,8 +23149,8 @@ var require_text = __commonJS({
     var debug = require_src()("body-parser:text");
     var read = require_read();
     var { normalizeOptions, passthrough } = require_utils2();
-    module.exports = text;
-    function text(options) {
+    module.exports = text2;
+    function text2(options) {
       const normalizedOptions = normalizeOptions(options, "text/plain");
       return function textParser(req, res, next) {
         read(req, res, next, passthrough, debug, normalizedOptions);
@@ -23657,8 +23657,8 @@ var require_object_inspect = __commonJS({
       return String(obj);
     };
     function wrapQuotes(s, defaultStyle, opts) {
-      var style = opts.quoteStyle || defaultStyle;
-      var quoteChar = quotes[style];
+      var style2 = opts.quoteStyle || defaultStyle;
+      var quoteChar = quotes[style2];
       return quoteChar + s + quoteChar;
     }
     function quote(s) {
@@ -26969,10 +26969,10 @@ var require_view = __commonJS({
       if (!this.ext && !this.defaultEngine) {
         throw new Error("No default engine was specified and no extension was provided.");
       }
-      var fileName = name;
+      var fileName2 = name;
       if (!this.ext) {
         this.ext = this.defaultEngine[0] !== "." ? "." + this.defaultEngine : this.defaultEngine;
-        fileName += this.ext;
+        fileName2 += this.ext;
       }
       if (!opts.engines[this.ext]) {
         var mod = this.ext.slice(1);
@@ -26984,7 +26984,7 @@ var require_view = __commonJS({
         opts.engines[this.ext] = fn;
       }
       this.engine = opts.engines[this.ext];
-      this.path = this.lookup(fileName);
+      this.path = this.lookup(fileName2);
     }
     View.prototype.lookup = function lookup(name) {
       var path2;
@@ -28344,11 +28344,11 @@ var require_dist5 = __commonJS({
     exports.TokenData = TokenData;
     var PathError = class extends TypeError {
       constructor(message, originalPath) {
-        let text = message;
+        let text2 = message;
         if (originalPath)
-          text += `: ${originalPath}`;
-        text += `; visit https://git.new/pathToRegexpError for info`;
-        super(text);
+          text2 += `: ${originalPath}`;
+        text2 += `; visit https://git.new/pathToRegexpError for info`;
+        super(text2);
         this.originalPath = originalPath;
       }
     };
@@ -32127,12 +32127,12 @@ var require_response = __commonJS({
     res.cookie = function(name, value, options) {
       var opts = { ...options };
       var secret = this.req.secret;
-      var signed = opts.signed;
-      if (signed && !secret) {
+      var signed2 = opts.signed;
+      if (signed2 && !secret) {
         throw new Error('cookieParser("secret") required for signed cookies');
       }
       var val = typeof value === "object" ? "j:" + JSON.stringify(value) : String(value);
-      if (signed) {
+      if (signed2) {
         val = "s:" + sign(val, secret);
       }
       if (opts.maxAge != null) {
@@ -48169,8 +48169,8 @@ function ko_default() {
 }
 
 // node_modules/zod/v4/locales/lt.js
-var capitalizeFirstCharacter = (text) => {
-  return text.charAt(0).toUpperCase() + text.slice(1);
+var capitalizeFirstCharacter = (text2) => {
+  return text2.charAt(0).toUpperCase() + text2.slice(1);
 };
 function getUnitTypeFromNumber(number4) {
   const abs = Math.abs(number4);
@@ -55474,12 +55474,12 @@ function rewriteKeyNames(ctx) {
   const rewrites = /* @__PURE__ */ new Map();
   for (const record2 of pendingRecords.get(ctx) ?? []) {
     const seen = ctx.seen.get(record2);
-    const names = (seen?.def ?? seen?.schema)?.propertyNames;
-    if (!names || names === true || rewrites.has(names))
+    const names2 = (seen?.def ?? seen?.schema)?.propertyNames;
+    if (!names2 || names2 === true || rewrites.has(names2))
       continue;
-    const rewritten = stringifyKeyNames(bySchema, names, /* @__PURE__ */ new Set());
-    if (rewritten !== names)
-      rewrites.set(names, rewritten);
+    const rewritten = stringifyKeyNames(bySchema, names2, /* @__PURE__ */ new Set());
+    if (rewritten !== names2)
+      rewrites.set(names2, rewritten);
   }
   if (!rewrites.size)
     return;
@@ -64783,7 +64783,7 @@ var catalog_default = {
 var CATALOG = catalog_default;
 var AcdError = class extends Error {
 };
-var WHOLE_FIRM = /^[A-Z]+ \/v\d\/(dossiers|cabinets|collaborateurs|activites|formes_juridiques|genres|titres|prestations|missions|plannings|factures|correspondants|relations)(\/|$)/;
+var WHOLE_FIRM = /^[A-Z]+ \/v\d\/(dossiers|cabinets|collaborateurs|activites|formes_juridiques|genres|titres|prestations|plannings|factures|correspondants|relations)(\/|$)/;
 var setting = (v) => v && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : "";
 function readConfig(env = process.env) {
   const url2 = setting(env.ACD_URL), key = setting(env.ACD_API_KEY), user = setting(env.ACD_USER), password = setting(env.ACD_PASSWORD);
@@ -64811,9 +64811,24 @@ function buildPath(operation, params = {}, query = {}) {
   for (const [k, v] of Object.entries(query)) for (const x of [v].flat()) if (x !== void 0 && x !== null) q.append(k, String(x));
   return path + (q.size ? `?${q}` : "");
 }
+var MOST = 12e5;
+var ROW = 20;
+var valuesIn = (bytes) => {
+  let n = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const c = bytes[i];
+    if (c === 44 || c === 91 || c === 123) n++;
+  }
+  return n;
+};
+var tooLarge = () => Object.assign(new AcdError("This answer is too large to be read at once. Ask for a shorter period, or for fewer accounts."), { tooLarge: true });
 var acdMessage = (data) => {
   const parts = [data?.listeErreurs, data?.Erreurs].flat().filter(Boolean).map((e) => e.Description ?? e.Erreur);
-  return [...parts, data?.description, data?.Description, data?.Message, typeof data === "string" ? data : ""].filter((x) => typeof x === "string" && x).join(" / ").slice(0, 500);
+  return [...parts, data?.description, data?.Description, data?.Message, typeof data === "string" ? data : ""].filter((x) => typeof x === "string" && x).join(" / ").slice(0, 500).replace(new RegExp("\\p{Cf}", "gu"), "");
+};
+var quoted = (data) => {
+  const m = acdMessage(data);
+  return m ? `Text sent by ACD: "${m}"` : "";
 };
 function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   let uuid3 = null, current = null, refused = null;
@@ -64843,7 +64858,7 @@ function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promis
     line.push(turn);
     next();
   });
-  async function http(method, path, { body, form, headers, retry, raw, task, whole }) {
+  async function http(method, path, { body, form, headers, retry, raw, task, whole, max = (raw ? 25 : 12) * 1024 * 1024 }) {
     for (let attempt = 0; ; attempt++) {
       let r, bytes;
       if (task?.signal.aborted) throw stopped();
@@ -64855,41 +64870,52 @@ function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promis
           redirect: "error",
           // the key never follows a redirect to another address
           signal: AbortSignal.any([AbortSignal.timeout(form ? 12e4 : 3e4), ...task && !whole ? [task.signal] : []]),
-          max: (raw ? 25 : 12) * 1024 * 1024
+          max,
+          who: task?.firm
           // read by publicFetch only
         });
         bytes = Buffer.from(await r.arrayBuffer());
-      } catch {
+      } catch (e) {
         if (task?.signal.aborted) throw stopped();
+        if (e?.code === "TOO_LARGE") throw tooLarge();
         if (retry && attempt < 2) {
           await sleep(1e3 * (attempt + 1));
           continue;
         }
-        throw new AcdError(retry ? "The ACD server does not answer. Check the address, or try again in a moment." : "ACD did not answer, so it is unknown whether this was written. Read the data back before trying again.");
+        throw Object.assign(new AcdError(e?.code === "BUSY" ? "The server is busy. Try again in a moment." : retry ? "The ACD server does not answer. Check the address, or try again in a moment." : "ACD did not answer, so it is unknown whether this was written. Read the data back before trying again."), { unanswered: true });
       }
       task?.take(bytes.length);
-      const text = /json|text/.test(r.headers.get("content-type") ?? "") ? bytes.toString("utf8") : "";
+      const text2 = !(raw && r.status === 200) && /json|text/.test(r.headers.get("content-type") ?? "") ? bytes.toString("utf8") : "";
+      const values = task && text2 ? valuesIn(bytes) : 0;
+      if (values > MOST) throw tooLarge();
       let data = null;
       try {
-        data = text ? JSON.parse(text) : null;
+        data = text2 ? JSON.parse(text2) : null;
       } catch {
-        data = text.slice(0, 500);
+        data = text2.slice(0, 500);
       }
-      const passing = [429, 502, 503, 504].includes(r.status) || r.status === 400 && !/date|initialis|incorrect|authentif/i.test(text);
-      if (retry && passing && attempt < 2) {
+      if (task && text2) {
+        const weight = Math.max(values, Array.isArray(data) ? data.length * ROW : 0);
+        if (weight > MOST) throw tooLarge();
+        task.weigh(weight);
+      }
+      if (retry && passing({ status: r.status, text: text2 }) && attempt < 2) {
         await sleep(1e3 * (attempt + 1));
         continue;
       }
-      return { status: r.status, data, text, bytes, headers: r.headers };
+      return { status: r.status, data, text: text2, bytes, headers: r.headers };
     }
   }
-  async function logIn() {
+  const passing = ({ status, text: text2 }) => [429, 502, 503, 504].includes(status) || status === 400 && !/date|initialis|incorrect|authentif/i.test(text2);
+  const silent = () => new AcdError("The ACD server does not answer. Check the address, or try again in a moment.");
+  async function logIn(task) {
     if (refused) throw refused;
-    const r = await http("POST", "/v1/authentification", { body: { Identifiant: config2.user, MotDePasse: config2.password }, retry: false }).catch(() => {
-      throw new AcdError("The ACD server does not answer. Check the address, or try again in a moment.");
+    const r = await http("POST", "/v1/authentification", { body: { Identifiant: config2.user, MotDePasse: config2.password }, retry: false, task, max: 64 * 1024 }).catch((e) => {
+      throw e.unanswered ? silent() : e;
     });
     if (r.status === 404) throw new AcdError("No ACD API at this address. Check the server and the connection reference (CNX).");
     if (r.status >= 500) throw new AcdError("The ACD server is not working properly. Try again in a moment.");
+    if (r.status === 200 && r.data?.UUID && !(typeof r.data.UUID === "string" && r.data.UUID.length <= 300)) throw silent();
     if (r.status !== 200 || !r.data?.UUID) throw refused = new AcdError("ACD refuses this login or password. Fix them in the settings, then restart.");
     uuid3 = r.data.UUID;
     current = null;
@@ -64906,10 +64932,20 @@ function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promis
     return oneByOne(async () => {
       for (let attempt = 0; ; attempt++) {
         if (!config2.key) {
-          if (!uuid3) await logIn();
+          if (!uuid3) await logIn(task);
           if (dossier2 && dossier2 !== current) {
             current = null;
-            const s = await http("POST", "/v1/sessions/dossier", { body: dossier2, headers: { UUID: uuid3 }, retry: true, task, whole: true });
+            const s = await http("POST", "/v1/sessions/dossier", { body: dossier2, headers: { UUID: uuid3 }, retry: false, task, whole: true }).catch((e) => {
+              uuid3 = null;
+              if (task?.signal.aborted) throw e;
+              return null;
+            });
+            if (!s || passing(s)) {
+              uuid3 = null;
+              if (attempt >= 2) throw silent();
+              await sleep(1e3 * (attempt + 1));
+              continue;
+            }
             if (s.status === 401 && attempt === 0) {
               uuid3 = null;
               continue;
@@ -64918,10 +64954,13 @@ function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promis
             current = dossier2;
           }
         }
-        const r = await http(method, path, { body, form, headers: config2.key ? { "X-API-KEY": config2.key } : { UUID: uuid3 }, retry: !known.write, raw, task });
+        const r = await http(method, path, { body, form, headers: config2.key ? { "X-API-KEY": config2.key } : { UUID: uuid3 }, retry: !known.write, raw, task }).catch((e) => {
+          if (!e.tooLarge) uuid3 = null;
+          throw e;
+        });
         if (raw && r.status === 200) return { bytes: r.bytes, headers: r.headers };
         if (r.status === 200 || r.status === 201) {
-          if (known.write && [r.data?.listeErreurs, r.data?.Erreurs].flat().filter(Boolean).length) throw new AcdError(`ACD refused: ${acdMessage(r.data)}`);
+          if (known.write && [r.data?.listeErreurs, r.data?.Erreurs].flat().filter(Boolean).length) throw new AcdError(`ACD refused this. ${quoted(r.data)}`.trim());
           if (r.data === null && r.bytes.length && !known.write) throw new AcdError("This operation answers with a file: use download_file.");
           return r.data;
         }
@@ -64934,11 +64973,11 @@ function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promis
         if (r.status === 401 || r.status === 403) throw new AcdError(config2.key ? "ACD refuses this API key: revoked, expired or mistyped." : "ACD refuses this operation: check the rights of the API user.");
         if (/initialis/i.test(r.text)) throw new AcdError("This client file is not shared on i-Suite Expert: turn sharing on in Comptabilit\xE9 Expert (i-Suite Expert menu, Gestion du partage).");
         if (!known.write && r.status === 400 && /date/i.test(r.text)) throw new AcdError("ACD refuses this period for this client file.");
-        throw new AcdError(`ACD refused ${operation} (HTTP ${r.status}). ${/<html/i.test(r.text) ? "" : acdMessage(r.data)}`.trim());
+        throw new AcdError(`ACD refused ${operation} (HTTP ${r.status}). ${/<html/i.test(r.text) ? "" : quoted(r.data)}`.trim());
       }
     }, task?.signal);
   };
-  return { call, mustName, singleFile: Boolean(config2.key), canWrite: config2.write, folder: config2.folder };
+  return { call, mustName, singleFile: Boolean(config2.key), canWrite: config2.write, folder: config2.folder, memo: {} };
 }
 
 // server/accounting.js
@@ -64950,7 +64989,7 @@ function day(v) {
   const s = String(v ?? "");
   const fr = /^(\d{2})\/(\d{2})\/(\d{4})/.exec(s);
   const d = fr ? `${fr[3]}-${fr[2]}-${fr[1]}` : /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : "", t = Date.parse(`${d}T00:00:00Z`);
-  return t && new Date(t).toISOString().startsWith(d) ? d : null;
+  return t && d >= "1900" && new Date(t).toISOString().startsWith(d) ? d : null;
 }
 function groupBy(list, key) {
   const groups = /* @__PURE__ */ new Map();
@@ -64961,7 +65000,9 @@ function groupBy(list, key) {
   }
   return groups;
 }
-var today = () => new Intl.DateTimeFormat("fr-CA", { timeZone: "Europe/Paris" }).format(/* @__PURE__ */ new Date());
+var PARIS = new Intl.DateTimeFormat("fr-CA", { timeZone: "Europe/Paris" });
+var today = () => PARIS.format(/* @__PURE__ */ new Date());
+var text = (v, max = 200) => (["string", "number"].includes(typeof v) ? String(v) : "").slice(0, max).replace(new RegExp("\\p{Cf}", "gu"), "");
 var addDays = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
 var daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
 async function fiscalYears(acd, dossier2) {
@@ -64993,21 +65034,30 @@ var accountRange = (ledger2, prefix) => {
 };
 async function trialBalance(acd, dossier2, { ledger: ledger2 = "general", prefix, period: period2, opening = true }) {
   const list = await acd.call(`POST /v1/compta/balance/${LEDGERS[ledger2]}`, { dossier: dossier2, body: filter(period2, accountRange(ledger2, prefix), opening) }) ?? [];
-  return list.filter((x) => x.Code).map((l) => ({ account: l.Code, name: l.Lib ?? "", debit: round(l.Deb), credit: round(l.Cre), balance: round(l.Deb - l.Cre) }));
+  return list.filter((x) => x.Code).map((l) => ({ account: text(l.Code, 40), name: text(l.Lib), debit: round(l.Deb), credit: round(l.Cre), balance: round(l.Deb - l.Cre) }));
 }
 var entryLine = (l) => ({
   lineId: l.LigneEcritureId ?? null,
-  account: l.Cpt,
-  accountName: l.LibCpt ?? "",
+  account: text(l.Cpt, 40),
+  accountName: text(l.LibCpt),
   date: day(l.DteEcr),
-  journal: l.Jnl ?? "",
-  piece: l.Piece ?? "",
-  label: l.LibEcr ?? "",
+  journal: text(l.Jnl, 40),
+  piece: text(l.Piece),
+  label: text(l.LibEcr),
   debit: round(l.DebE ?? l.DebOrg),
   credit: round(l.CreE ?? l.CreOrg),
-  lettering: (l.LetN ?? "").trim(),
+  lettering: text(l.LetN, 40).trim(),
   dueDates: (l.Echeances ?? []).map((e) => day(e.Date)).filter(Boolean).sort()
 });
+var byMonth = ({ from, to }) => {
+  const out = [];
+  for (let a = from; a <= to && out.length < 36; ) {
+    const end = new Date(Date.UTC(Number(a.slice(0, 4)), Number(a.slice(5, 7)), 0)).toISOString().slice(0, 10), b = end < to ? end : to;
+    out.push({ from: a, to: b });
+    a = addDays(b, 1);
+  }
+  return out;
+};
 async function ledgerLines(acd, dossier2, { ledger: ledger2 = "general", prefix, periods, opening = true, dueDates = false, ids = false }) {
   let accounts = accountRange(ledger2, prefix);
   if (ledger2 !== "general" && !prefix) {
@@ -65016,13 +65066,22 @@ async function ledgerLines(acd, dossier2, { ledger: ledger2 = "general", prefix,
     accounts = { CptDebut: codes[0], CptFin: codes.at(-1) };
   }
   const lines = [];
-  for (const p of periods) {
-    const list = await acd.call(`POST /v2/compta/grandlivre/${LEDGERS[ledger2]}`, { dossier: dossier2, body: { ...filter(p, accounts, opening), RecupererEcheances: dueDates, RecupererEcritureId: ids } }) ?? [];
+  const read = async (p, withOpening) => {
+    let list;
+    try {
+      list = await acd.call(`POST /v2/compta/grandlivre/${LEDGERS[ledger2]}`, { dossier: dossier2, body: { ...filter(p, accounts, withOpening), RecupererEcheances: dueDates, RecupererEcritureId: ids } }) ?? [];
+    } catch (e) {
+      const months = e.tooLarge ? byMonth(p) : [];
+      if (months.length < 2 || months.at(-1).to < p.to) throw e;
+      for (const [i, m] of months.entries()) await read(m, withOpening && !i);
+      return;
+    }
     for (const l of list) {
       const x = entryLine(l);
-      if (x.account && x.date && x.date <= p.to) lines.push(x);
+      if (x.account && x.date && x.date <= p.to && (withOpening || x.date >= p.from)) lines.push(x);
     }
-  }
+  };
+  for (const p of periods) await read(p, opening);
   return lines;
 }
 async function openingCarried(acd, dossier2, year) {
@@ -65061,10 +65120,10 @@ async function keyFigures(acd, dossier2, count = 3) {
   }
   return { accounts: "revenue 70, income 7, expenses 6, bank and cash 512 514 517 53", years: out };
 }
-async function comparePeriods(acd, dossier2, { prefix = "6", before, after, top = 10 }) {
+async function comparePeriods(acd, dossier2, { prefix = "6", before, after, top = 10, known }) {
   const years = await fiscalYears(acd, dossier2);
   const read = async (p) => (await ledgerLines(acd, dossier2, { prefix, periods: split(years, p.from, p.to), opening: false })).filter((l) => l.journal !== "AN");
-  const lines = { before: await read(before), after: await read(after) };
+  const lines = { before: await read(before), after: known ? known.filter((l) => l.account.startsWith(prefix) && l.journal !== "AN") : await read(after) };
   const net = (l) => l.debit - l.credit, accounts = /* @__PURE__ */ new Map();
   for (const side of ["before", "after"]) for (const l of lines[side]) {
     const a2 = accounts.get(l.account) ?? { account: l.account, name: l.accountName, before: 0, after: 0 };
@@ -65140,7 +65199,8 @@ async function possibleDuplicates(acd, dossier2, { from, to, minimum = 50, top =
 }
 async function vatReturns(acd, dossier2, { from, to }) {
   const periods = split(await fiscalYears(acd, dossier2), from, to), returns = [];
-  const list = await acd.call("GET /v1/compta/declarations/tva", { dossier: dossier2, query: { dateDebut: periods[0].from, dateFin: periods.at(-1).to } }) ?? [];
+  const answer = await acd.call("GET /v1/compta/declarations/tva", { dossier: dossier2, query: { dateDebut: periods[0].from, dateFin: periods.at(-1).to } });
+  const list = [answer ?? []].flat();
   for (const d of list) returns.push({
     month: `${d.Annee}-${String(d.Mois).padStart(2, "0")}`,
     regime: d.Regime ?? "",
@@ -65156,8 +65216,8 @@ async function vatReturns(acd, dossier2, { from, to }) {
   return { periods, returns: returns.sort((a, b) => a.month.localeCompare(b.month)) };
 }
 async function clientFiles(acd, search = "", limit = 50) {
-  const plain = (s) => String(s ?? "").normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").toLowerCase();
-  const card = (d) => ({ code: d.Code, name: [d.Nom, d.Prenom].filter(Boolean).join(" "), siret: d.SIRET ?? "", city: d.Ville ?? "" });
+  const plain = (s) => text(s, 800).normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").toLowerCase();
+  const card = (d) => ({ code: text(d.Code, 40), name: [text(d.Nom), text(d.Prenom)].filter(Boolean).join(" "), siret: text(d.SIRET, 40), city: text(d.Ville) });
   if (acd.singleFile) return { total: 1, files: [card(await acd.call("GET /v1/sessions/dossier"))], note: "An ACD API key opens a single client file." };
   const cards = (list) => list.filter((d) => d.Genre?.Client !== false).map(card);
   let all = [];
@@ -65171,16 +65231,26 @@ async function clientFiles(acd, search = "", limit = 50) {
     all = cards(await acd.call("GET /v1/dossiers") ?? []);
   }
   const words = plain(search).split(/\s+/).filter(Boolean);
-  const seen = all.filter((d) => words.every((w) => plain(`${d.code} ${d.name} ${d.siret} ${d.city}`).includes(w)));
+  const seen = all.filter((d) => {
+    if (!words.length) return true;
+    const card2 = plain(`${d.code} ${d.name} ${d.siret} ${d.city}`);
+    return words.every((w) => card2.includes(w));
+  });
   return { total: seen.length, files: seen.slice(0, limit), ...seen.length > limit ? { note: `First ${limit} only: narrow the search.` } : {} };
 }
 
 // server/analysis.js
+var lighten = (operation, data) => {
+  if (!Array.isArray(data)) return data;
+  if (/ \/v2\/compta\/grandlivre\//.test(operation)) return data.filter((l) => l?.Cpt).map((l) => ({ LigneEcritureId: l.LigneEcritureId, Cpt: l.Cpt, LibCpt: l.LibCpt, DteEcr: l.DteEcr, Jnl: l.Jnl, Piece: l.Piece, LibEcr: l.LibEcr, DebE: l.DebE ?? l.DebOrg, CreE: l.CreE ?? l.CreOrg, LetN: l.LetN, Echeances: l.Echeances?.slice(0, 60).map((e) => ({ Date: e?.Date })) }));
+  if (/ \/v1\/compta\/balance\//.test(operation)) return data.filter((a) => a?.Code).map((a) => ({ Code: a.Code, Lib: a.Lib, Deb: a.Deb, Cre: a.Cre }));
+  return data;
+};
 function remember(acd) {
   const seen = /* @__PURE__ */ new Map();
   return { ...acd, call: (operation, options = {}) => {
     const key = JSON.stringify([operation, options]);
-    if (!seen.has(key)) seen.set(key, acd.call(operation, options));
+    if (!seen.has(key)) seen.set(key, acd.call(operation, options).then((data) => lighten(operation, data)));
     return seen.get(key);
   } };
 }
@@ -65253,7 +65323,7 @@ async function analyse(source, dossier2, { date: date6 } = {}) {
     const all = [...by.values()].sort((a, b) => b.total - a.total), total = all.reduce((t, c) => t + c.total, 0);
     return { invoicedToNamedCustomers: round(total), top: all.slice(0, 5).map((c) => ({ name: c.name, billed: round(c.total), share: round(c.total / total * 100) })) };
   };
-  const moves = comparable ? await comparePeriods(acd, dossier2, { prefix: "6", before: { from: past.start, to: pastTo }, after: { from: year.start, to }, top: 5 }) : null;
+  const moves = comparable ? await comparePeriods(acd, dossier2, { prefix: "6", before: { from: past.start, to: pastTo }, after: { from: year.start, to }, top: 5, known: lines }) : null;
   const silent = current.revenue > 0 ? months.filter((m) => !m.revenue).map((m) => m.month) : [];
   const notes = [to < year.end && `Books are kept up to ${to}; the year ends on ${year.end}.`, silent.length && `No revenue is booked in ${silent.join(", ")}: missing entries or a real stop? Say so before comparing with last year.`].filter(Boolean);
   return {
@@ -65302,10 +65372,12 @@ async function review(source, dossier2, { date: date6 } = {}) {
     if (l.length) add(l.some((a) => Math.abs(a.balance) > 1e3) ? "high" : "medium", "Suspense accounts not cleared", l.reduce((t, a) => t + Math.abs(a.balance), 0), `${l.length} suspense or internal transfer account(s) still hold a balance.`, list(l), "Find the document behind each line and move it to its real account.");
   });
   await check2("cash in hand", () => {
+    const moves = groupBy(lines.filter((l) => l.account.startsWith("53")), (l) => l.account);
     for (const a of general.filter((x) => x.account.startsWith("53"))) {
-      let running = round(a.balance - sum(lines.filter((l) => l.account === a.account), (l) => l.debit - l.credit)), low = running, when = year.start;
+      const own2 = moves.get(a.account) ?? [];
+      let running = round(a.balance - sum(own2, (l) => l.debit - l.credit)), low = running, when = year.start;
       const days = /* @__PURE__ */ new Map();
-      for (const l of lines.filter((x) => x.account === a.account)) days.set(l.date, (days.get(l.date) ?? 0) + l.debit - l.credit);
+      for (const l of own2) days.set(l.date, (days.get(l.date) ?? 0) + l.debit - l.credit);
       for (const [d, v] of [...days].sort()) {
         running = round(running + v);
         if (running < low) {
@@ -65333,9 +65405,9 @@ async function review(source, dossier2, { date: date6 } = {}) {
     if (l.length) add("medium", "Expense or income the wrong way round", l.reduce((t, a) => t + Math.abs(a.balance), 0), `${l.length} expense account(s) in credit or income account(s) in debit.`, list(l), "Accrual reversed twice, credit note, or wrong account.");
   });
   await check2("third parties the wrong way round", async () => {
-    for (const [ledger2, wrong, text, advice] of [["customers", (a) => a.balance < -1, "customers in credit", "Payment without its invoice, or a deposit to move to 4191."], ["suppliers", (a) => a.balance > 1, "suppliers in debit", "Payment without its invoice (missing document), credit note, or an advance to move to 4091."]]) {
+    for (const [ledger2, wrong, text2, advice] of [["customers", (a) => a.balance < -1, "customers in credit", "Payment without its invoice, or a deposit to move to 4191."], ["suppliers", (a) => a.balance > 1, "suppliers in debit", "Payment without its invoice (missing document), credit note, or an advance to move to 4091."]]) {
       const l = (await position(acd, dossier2, years, to, ledger2)).filter(wrong);
-      if (l.length) add("medium", `${text[0].toUpperCase()}${text.slice(1)}`, l.reduce((t, a) => t + Math.abs(a.balance), 0), `${l.length} ${text}.`, list(l), advice);
+      if (l.length) add("medium", `${text2[0].toUpperCase()}${text2.slice(1)}`, l.reduce((t, a) => t + Math.abs(a.balance), 0), `${l.length} ${text2}.`, list(l), advice);
     }
   });
   await check2("old unpaid invoices", async () => {
@@ -65353,8 +65425,13 @@ async function review(source, dossier2, { date: date6 } = {}) {
     if (months.length >= 6) for (const prefix of ["6061", "613", "616", "6226", "626", "627", "641", "645", "70"]) {
       const by = groupBy(lines.filter((x) => x.account.startsWith(prefix)), (l) => l.account);
       for (const [account2, ls] of by) {
-        const present = new Set(ls.map((l) => l.date.slice(0, 7))), missing = months.filter((m) => !present.has(m));
-        if (missing.length && missing.length <= Math.max(1, Math.floor(months.length / 5))) gaps.push({ account: account2, name: ls[0].accountName, missing, usualMonth: round(median([...present].map((m) => Math.abs(sum(ls.filter((l) => l.date.startsWith(m)), (l) => l.debit - l.credit))))) });
+        const present = /* @__PURE__ */ new Map();
+        for (const l of ls) {
+          const m = l.date.slice(0, 7);
+          present.set(m, (present.get(m) ?? 0) + l.debit - l.credit);
+        }
+        const missing = months.filter((m) => !present.has(m));
+        if (missing.length && missing.length <= Math.max(1, Math.floor(months.length / 5))) gaps.push({ account: account2, name: ls[0].accountName, missing, usualMonth: round(median([...present.values()].map((v) => Math.abs(round(v))))) });
       }
     }
     if (gaps.length) add("medium", "A month is missing", gaps.reduce((t, g) => t + g.usualMonth * g.missing.length, 0), `${gaps.length} account(s) used nearly every month skip one or two.`, gaps.sort((a, b) => b.usualMonth - a.usualMonth).slice(0, EVIDENCE), "Ask the client for the missing invoice, or book an accrual.");
@@ -65376,7 +65453,7 @@ async function review(source, dossier2, { date: date6 } = {}) {
     if (odd.length) add("low", "Amounts far above the usual", sum(odd, (x) => x.debit), `${odd.length} line(s) more than 8 times the usual amount of their account.`, odd.sort((a, b) => b.debit - a.debit).slice(0, EVIDENCE), "Typing error, yearly invoice, or an exceptional purchase to explain.");
   });
   await check2("entries dated in the future", () => {
-    const l = allLines.filter((x) => x.date > today());
+    const now2 = today(), l = allLines.filter((x) => x.date > now2);
     if (l.length) add("low", "Entries dated in the future", sum(l, (x) => x.debit), `${l.length} line(s) after today.`, l.slice(0, 5).map(show), "Booked ahead on purpose, or a wrong date.");
   });
   await check2("VAT returns", async () => {
@@ -65394,7 +65471,10 @@ async function review(source, dossier2, { date: date6 } = {}) {
 }
 async function scan(source, { search, offset = 0, count = 10 }) {
   const all = await clientFiles(source, search, 1e5), rows = [];
+  let longest = 0;
   for (const f of all.files.slice(offset, offset + count)) {
+    if (rows.length && source.timeLeft?.() < 2 * longest + 5e3) break;
+    const began = Date.now();
     try {
       const acd = remember(source), code = source.singleFile ? void 0 : f.code, years = await fiscalYears(acd, code), now2 = today(), year = defaultYear(years, now2);
       const to = year.end < now2 ? year.end : now2, b = await trialBalance(acd, code, { period: { from: year.start, to } }), s = statement(b), pastTo = yearBefore(to), past = years.find((y) => pastTo >= y.start && pastTo <= y.end);
@@ -65408,9 +65488,10 @@ async function scan(source, { search, offset = 0, count = 10 }) {
       if (!(e instanceof AcdError)) throw e;
       rows.push({ code: f.code, name: f.name, unread: e.message });
     }
+    longest = Math.max(longest, Date.now() - began);
   }
+  const next = offset + (rows.length || count);
   rows.sort((a, b) => (b.signals?.length ?? -1) - (a.signals?.length ?? -1));
-  const next = offset + count;
   return { files: all.total, scanned: `${Math.min(offset + 1, all.total)} to ${Math.min(next, all.total)}`, ...next < all.total ? { nextOffset: next } : {}, rows, howToRead: "Most signals first. When lastMonthBooked is old, a drop in revenue may only mean late bookkeeping. Continue with nextOffset until it disappears before ranking the whole portfolio." };
 }
 
@@ -65438,10 +65519,10 @@ async function readShared(folder, name) {
   return readFile(path);
 }
 async function saveShared(folder, name, bytes) {
-  const dir = await root(folder), clean = basename(String(name)).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/^\.+/, "").slice(0, 120) || "document";
-  const ext = extname(clean), stem = clean.slice(0, clean.length - ext.length);
+  const dir = await root(folder), clean2 = basename(String(name)).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/^\.+/, "").slice(0, 120) || "document";
+  const ext = extname(clean2), stem = clean2.slice(0, clean2.length - ext.length);
   for (let i = 0; i < 1e3; i++) {
-    const path = join(dir, i ? `${stem} (${i})${ext}` : clean);
+    const path = join(dir, i ? `${stem} (${i})${ext}` : clean2);
     try {
       await writeFile(path, bytes, { flag: "wx" });
       return path;
@@ -65483,15 +65564,24 @@ function isPublicAddress(ip) {
   if (!v || Object.values(networkInterfaces()).flat().some((i) => i.address === ip)) return false;
   return v === 4 ? !never2.check(ip) : public6.check(ip, "ipv6") && !never2.check(ip, "ipv6");
 }
-var publicLookup = (host, options, done) => dns.lookup(host, { ...options, all: true }, (e, list) => {
-  if (e) return done(e);
-  if (!list.length || !list.every((a) => isPublicAddress(a.address))) return done(Object.assign(new Error("Not a public address"), { code: "EACCES" }));
+var names = new dns.Resolver({ timeout: 3e3, tries: 2 });
+var askFor = (host, family) => new Promise((yes) => names[`resolve${family}`](host, (e, list) => yes(e ? { e, list: [] } : { list: list.map((address) => ({ address, family })) })));
+var publicLookup = (host, options, done) => Promise.all([4, 6].filter((f) => !options.family || options.family === f).map((f) => askFor(host, f))).then((answers) => {
+  const list = answers.flatMap((a) => a.list), local = /(^|\.)localhost\.?$/i.test(host);
+  if (!list.length && !local) return done(answers[0].e ?? Object.assign(new Error("No address"), { code: "ENOTFOUND" }));
+  if (local || !list.every((a) => isPublicAddress(a.address))) return done(Object.assign(new Error("Not a public address"), { code: "EACCES" }));
   return options.all ? done(null, list) : done(null, list[0].address, list[0].family);
 });
-var agent = new https.Agent({ keepAlive: true, maxSockets: 8, maxFreeSockets: 2 });
+var agent = new https.Agent({ keepAlive: true, maxSockets: 8, maxFreeSockets: 2, maxTotalSockets: 200, timeout: 1e4 });
 var arriving = 0;
-function publicFetch(url2, { method, headers, body, signal, max = 12 * MB } = {}, { lookup = publicLookup, request = https.request } = {}) {
-  let size = 0, over = false;
+var arrivingFor = /* @__PURE__ */ new Map();
+var less = (map2, k, n) => {
+  const left = (map2.get(k) ?? 0) - n;
+  if (left > 0) map2.set(k, left);
+  else map2.delete(k);
+};
+function publicFetch(url2, { method, headers, body, signal, who = "", max = 12 * MB } = {}, { lookup = publicLookup, request = https.request } = {}) {
+  let size = 0, over2 = false, idle;
   return new Promise((resolve, reject) => {
     const u = new URL(url2), fail = (m) => reject(new Error(m));
     if (u.protocol !== "https:" || isIP(u.hostname.replace(/^\[|\]$/g, ""))) return fail("Refused address");
@@ -65502,20 +65592,32 @@ function publicFetch(url2, { method, headers, body, signal, max = 12 * MB } = {}
         res.destroy();
         return fail(s >= 300 && s < 400 ? "Refused redirect" : "Refused status");
       }
-      const parts = [];
+      const stop = (m, code) => {
+        res.destroy();
+        reject(Object.assign(new Error(m), { code }));
+      };
+      idle = setTimeout(stop, 1e4, "Stalled");
+      let got = Buffer.allocUnsafe(64 * 1024);
       res.on("data", (d) => {
-        if (over) return;
+        if (over2) return;
+        idle.refresh();
+        const at = size;
         size += d.length;
         arriving += d.length;
-        if (size > max || arriving > 50 * MB) {
-          res.destroy();
-          fail("Answer too large");
-        } else parts.push(d);
+        arrivingFor.set(who, (arrivingFor.get(who) ?? 0) + d.length);
+        if (size > max) return stop("Answer too large", "TOO_LARGE");
+        if (arriving > 75 * MB || arrivingFor.get(who) > 26 * MB) return stop("Too much at once", "BUSY");
+        if (size > got.length) {
+          const more = Buffer.allocUnsafe(Math.min(max, Math.max(got.length * 2, size)));
+          got.copy(more, 0, 0, at);
+          got = more;
+        }
+        d.copy(got, at);
       });
       res.on("error", reject);
       res.on("end", () => {
         try {
-          resolve(new Response([204, 205].includes(s) ? null : Buffer.concat(parts), { status: s, headers: Object.entries(res.headers).filter(([, v]) => typeof v === "string") }));
+          resolve(new Response([204, 205].includes(s) ? null : got.subarray(0, size), { status: s, headers: Object.entries(res.headers).filter(([, v]) => typeof v === "string") }));
         } catch (e) {
           reject(e);
         }
@@ -65529,8 +65631,10 @@ function publicFetch(url2, { method, headers, body, signal, max = 12 * MB } = {}
     req.on("error", reject);
     req.end(body);
   }).finally(() => {
-    over = true;
+    over2 = true;
+    clearTimeout(idle);
     arriving -= size;
+    less(arrivingFor, who, size);
   });
 }
 var codeHash = (code) => sha(`firm ${String(code ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "")}`);
@@ -65541,15 +65645,17 @@ var placeOf = (url2) => {
     return null;
   }
 };
+var today2 = () => (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+var over = (firm) => Boolean(firm.until) && firm.until < today2();
 var maySee = (firm, url2) => !firm.acd || firm.acd === placeOf(url2);
 function readFirms(file2) {
   let stamp = null, firms = [], said = false;
   const list = () => {
     try {
-      const { mtimeMs } = statSync(file2);
-      if (mtimeMs !== stamp) {
+      const s = statSync(file2), seen = `${s.mtimeMs} ${s.size} ${s.ino}`;
+      if (seen !== stamp) {
         firms = JSON.parse(readFileSync(file2, "utf8"));
-        stamp = mtimeMs;
+        stamp = seen;
       }
       said = false;
     } catch (e) {
@@ -65560,7 +65666,7 @@ function readFirms(file2) {
     }
     return firms;
   };
-  return { byCode: (code) => list().find((f) => f.code === codeHash(code)), active: (id, url2) => list().some((f) => f.id === id && (url2 === void 0 || maySee(f, url2))) };
+  return { byCode: (code) => list().find((f) => f.code === codeHash(code)), active: (id, url2) => list().some((f) => f.id === id && !over(f) && (url2 === void 0 || maySee(f, url2))), brand: (id) => list().find((f) => f.id === id)?.brand };
 }
 var BACK = [
   /^https:\/\/claude\.(ai|com)\/api\/mcp\/auth_callback$/,
@@ -65587,28 +65693,48 @@ function readHostedConfig(env = process.env) {
   }
   if (url2.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(url2.hostname)) throw new AcdError("ACD_PUBLIC_URL must start with https://");
   if (!env.ACD_FIRMS) throw new AcdError("ACD_FIRMS is missing: the file that lists the firms, made by scripts/firm.mjs");
-  return { secret, publicUrl: url2.origin, firms: readFirms(env.ACD_FIRMS), host: env.HOST || "127.0.0.1", port: Number(env.PORT) || 3e3 };
+  return { secret, publicUrl: url2.origin, firms: readFirms(env.ACD_FIRMS), demo: env.ACD_DEMO_URL || "", host: env.HOST || "127.0.0.1", port: Number(env.PORT) || 3e3 };
 }
 var inFrench = (m) => /must include the connection|address is not valid|must start with https/.test(m) ? "Cette adresse n\u2019est pas compl\xE8te. Ouvrez votre ACD dans le navigateur et copiez toute l\u2019adresse de la page, par exemple https://isuite.votre-cabinet.fr/cnx1225" : /No access given/.test(m) ? "Il manque l\u2019identifiant ou son mot de passe. Si vous avez une cl\xE9 API, choisissez \xAB Un seul dossier \xBB et collez-la dans le champ \xAB Cl\xE9 API \xBB." : /No key given/.test(m) ? "Il manque la cl\xE9 API." : /refuses this API key|does not open this operation/.test(m) ? "ACD refuse cette cl\xE9 API. Copiez-la en entier, ou cr\xE9ez-en une autre." : /refuses this login/.test(m) ? "ACD refuse cet identifiant ou ce mot de passe. Attention, ACD bloque l\u2019utilisateur dix minutes apr\xE8s cinq erreurs." : "ACD ne r\xE9pond pas \xE0 cette adresse. V\xE9rifiez-la, et que votre ACD s\u2019ouvre bien depuis l\u2019ext\xE9rieur du cabinet.";
-function hostedAccess({ firms }, { send = publicFetch, patience = 25e3, deadline = 18e4 } = {}) {
-  const clients = /* @__PURE__ */ new Map(), files = /* @__PURE__ */ new Map(), calls = /* @__PURE__ */ new Map(), inside = /* @__PURE__ */ new Map();
-  let everyone = 0, read = 0;
+var fileName = (name) => {
+  const s = String(name).replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, "_"), ext = /\.[a-z0-9]{1,5}$/i.exec(s)?.[0] ?? "";
+  return (s.slice(0, s.length - ext.length).slice(0, 110) + ext).toWellFormed();
+};
+function hostedAccess({ firms, demo }, { send = publicFetch, patience = 25e3, deadline = 18e4, queue = 3e4, log = console.log } = {}) {
+  const DEMO = { firm: "demo", url: demo, user: "demo", password: "demo" };
+  const active = (id, url2) => id === "demo" ? Boolean(demo) && (url2 === void 0 || url2 === demo) : firms.active(id, url2);
+  const say = (firm, event) => log(`firm=${firm} ${event}`);
+  const clients = /* @__PURE__ */ new Map(), files = /* @__PURE__ */ new Map(), calls = /* @__PURE__ */ new Map(), inside = /* @__PURE__ */ new Map(), used = /* @__PURE__ */ new Map(), readFor = /* @__PURE__ */ new Map(), waiting = /* @__PURE__ */ new Map();
+  let hour = Math.floor(Date.now() / (60 * MINUTE));
+  let everyone = 0, read = 0, held = 0;
   const task = (firm, time3 = deadline) => {
     const n = inside.get(firm) ?? 0;
-    if (everyone >= 60 || n >= 10) return null;
+    if (everyone >= 60 || n >= (firm === "demo" ? 30 : 10)) return null;
     everyone++;
     inside.set(firm, n + 1);
     const stop = new AbortController(), clock = setTimeout(() => stop.abort(), time3);
-    let mine = 0, ended = false;
+    let mine = 0, weight = 0, ended = false;
     setMaxListeners(0, stop.signal);
     return {
       signal: stop.signal,
       time: time3,
+      firm,
+      until: Date.now() + time3,
       take(bytes) {
+        if (ended) throw new AcdError("This question was stopped.");
         mine += bytes;
         read += bytes;
-        if (mine > 40 * MB) throw new AcdError("This reads too much at once. Ask for one client file, or a shorter period.");
-        if (read > 80 * MB) throw new AcdError("The server is busy. Try again in a moment.");
+        readFor.set(firm, (readFor.get(firm) ?? 0) + bytes);
+        if (mine > 100 * MB) throw new AcdError("This reads too much at once. Ask for one client file, or a shorter period.");
+        if (read > 200 * MB || readFor.get(firm) > 100 * MB) throw new AcdError("The server is busy. Try again in a moment.");
+      },
+      /** The memory an answer takes once decoded, in values rather than bytes. */
+      weigh(values) {
+        if (ended) throw new AcdError("This question was stopped.");
+        weight += values;
+        held += values;
+        if (weight > 5e6) throw new AcdError("This reads too much at once. Ask for one client file, or a shorter period.");
+        if (held > 7e6) throw new AcdError("The server is busy. Try again in a moment.");
       },
       end() {
         if (ended) return;
@@ -65617,31 +65743,61 @@ function hostedAccess({ firms }, { send = publicFetch, patience = 25e3, deadline
         stop.abort();
         everyone--;
         read -= mine;
-        if (inside.get(firm) > 1) inside.set(firm, inside.get(firm) - 1);
-        else inside.delete(firm);
+        held -= weight;
+        less(readFor, firm, mine);
+        less(inside, firm, 1);
       }
     };
+  };
+  const placeFor = async (firm, gone) => {
+    let t = task(firm);
+    if (t || (waiting.get(firm) ?? 0) >= 30) return t;
+    waiting.set(firm, (waiting.get(firm) ?? 0) + 1);
+    try {
+      for (const end = Date.now() + queue; !t && Date.now() < end && !gone(); ) {
+        await new Promise((r) => setTimeout(r, 250));
+        t = gone() ? null : task(firm);
+      }
+    } finally {
+      less(waiting, firm, 1);
+    }
+    return t;
+  };
+  const tooOften = (k) => {
+    const c = calls.get(k);
+    if (!c || c.since < Date.now() - MINUTE) {
+      calls.set(k, { since: Date.now(), n: 1 });
+      return false;
+    }
+    return ++c.n > (k === "demo" ? 900 : 300);
   };
   const drop = () => {
     const t = Date.now();
     for (const [k, c] of clients) if (c.used < t - 20 * MINUTE) clients.delete(k);
     for (const [k, f] of files) if (f.until < t) files.delete(k);
     for (const [k, c] of calls) if (c.since < t - MINUTE) calls.delete(k);
+    if (hour !== (hour = Math.floor(t / (60 * MINUTE)))) {
+      for (const [firm, n] of used) say(firm, `calls=${n}`);
+      used.clear();
+    }
   };
   setInterval(drop, MINUTE).unref();
-  const within = (acd, t) => ({ ...acd, call: (operation, options = {}) => acd.call(operation, { ...options, task: t }) });
+  const within = (acd, t) => ({ ...acd, timeLeft: () => t.until - Date.now(), call: (operation, options = {}) => acd.call(operation, { ...options, task: t }) });
   const settings = (g) => ({ ACD_URL: g.url, ACD_API_KEY: g.key, ACD_USER: g.user, ACD_PASSWORD: g.password });
   return {
     hosted: true,
+    demo: Boolean(demo),
     mayGoBackTo,
     /** Checks what was typed on the page, and gives what the encrypted tokens will carry. */
     async enter(body) {
+      if (body.demo && demo) return DEMO;
       const firm = firms.byCode(body.code);
       if (!firm) throw new AcdError("Ce code d\u2019acc\xE8s n\u2019est pas reconnu.");
-      const text = (k) => String(body[k] ?? "").trim().slice(0, 500), byKey = body.way !== "user";
-      const grant = { firm: firm.id, url: text("url"), ...byKey ? { key: text("key") } : { user: text("user"), password: String(body.password ?? "").slice(0, 500) } };
+      if (over(firm)) throw new AcdError(`Ce code d\u2019acc\xE8s s\u2019est termin\xE9 le ${firm.until.split("-").reverse().join("/")}. \xC9crivez-nous pour continuer.`);
+      const text2 = (k) => String(body[k] ?? "").trim().slice(0, 500), byKey = body.way !== "user";
+      const grant = { firm: firm.id, url: text2("url"), ...byKey ? { key: text2("key") } : { user: text2("user"), password: String(body.password ?? "").slice(0, 500) } };
       if (!maySee(firm, grant.url) && placeOf(grant.url)) throw new AcdError("Ce code est r\xE9serv\xE9 \xE0 l\u2019adresse ACD de votre cabinet. V\xE9rifiez l\u2019adresse, ou \xE9crivez-nous si elle a chang\xE9.");
-      const t = task(firm.id, patience);
+      const t = tooOften(firm.id) ? null : task(firm.id, patience);
       if (!t) throw new AcdError("Trop de demandes en m\xEAme temps. R\xE9essayez dans un instant.");
       try {
         if (byKey && !grant.key) throw new AcdError("No key given");
@@ -65657,7 +65813,9 @@ function hostedAccess({ firms }, { send = publicFetch, patience = 25e3, deadline
       }
       return grant;
     },
-    active: (grant) => Boolean(grant?.firm) && firms.active(grant.firm, grant.url),
+    active: (grant) => Boolean(grant?.firm) && active(grant.firm, grant.url),
+    /** One line in the technical log when a firm connects: which one, from which assistant and address. No books in it. */
+    entered: (grant, client, ip) => say(grant.firm, `connected with="${String(client).replace(/[^\p{L}\p{N} .()-]/gu, "").slice(0, 40)}" access=${grant.key ? "key" : "user"} ip=${ip}`),
     /** One client per access, kept while it is used, so that its calls to ACD still leave one at a time. */
     acd(grant, publicUrl, t) {
       const id = sha(JSON.stringify([grant.firm, grant.url, grant.key, grant.user, grant.password]));
@@ -65665,7 +65823,9 @@ function hostedAccess({ firms }, { send = publicFetch, patience = 25e3, deadline
       if (!c) {
         if (clients.size >= 500) clients.delete(clients.keys().next().value);
         const acd = createClient({ ...readConfig(settings(grant)), write: false, folder: "" }, { fetch: send });
-        clients.set(id, c = { acd: { ...acd, readOnly: true, keepFile: (name, bytes) => {
+        clients.set(id, c = { acd: { ...acd, readOnly: true, get firm() {
+          return firms.brand?.(grant.firm);
+        }, keepFile: (name, bytes) => {
           drop();
           const size = Buffer.byteLength(bytes);
           let total = size, own2 = size;
@@ -65675,26 +65835,22 @@ function hostedAccess({ firms }, { send = publicFetch, patience = 25e3, deadline
           }
           if (own2 > 30 * MB || total > 80 * MB) throw new AcdError("Too many files are waiting to be downloaded. Try again in a few minutes.");
           const key = randomBytes(24).toString("base64url");
-          files.set(key, { firm: grant.firm, name: String(name).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 120), bytes, size, until: Date.now() + 15 * MINUTE });
+          files.set(key, { firm: grant.firm, url: grant.url, name: fileName(name), bytes, size, until: Date.now() + 15 * MINUTE });
           return { download: `${publicUrl}/files/${key}`, linkWorksFor: "15 minutes" };
         } } });
       }
       c.used = Date.now();
       return t ? within(c.acd, t) : c.acd;
     },
-    task: (grant) => task(grant.firm),
+    task: (grant, gone) => placeFor(grant.firm, gone),
     /** True when a firm asks far more than its conversations would, however many accesses it made. */
     slowDown(grant) {
-      const k = grant.firm, c = calls.get(k);
-      if (!c || c.since < Date.now() - MINUTE) {
-        calls.set(k, { since: Date.now(), n: 1 });
-        return false;
-      }
-      return ++c.n > 300;
+      used.set(grant.firm, (used.get(grant.firm) ?? 0) + 1);
+      return tooOften(grant.firm);
     },
     file: async (key) => {
       const f = files.get(key);
-      if (!f || f.until < Date.now() || !firms.active(f.firm)) throw new AcdError("expired");
+      if (!f || f.until < Date.now() || !active(f.firm, f.url)) throw new AcdError("expired");
       return f;
     }
   };
@@ -68648,7 +68804,7 @@ async function readRequestBody(request, maxBytes = DEFAULT_MAX_REQUEST_BODY_SIZE
   const reader = request.body.getReader();
   const decoder = new TextDecoder();
   let received = 0;
-  let text = "";
+  let text2 = "";
   try {
     for (; ; ) {
       const { done, value } = await reader.read();
@@ -68659,12 +68815,12 @@ async function readRequestBody(request, maxBytes = DEFAULT_MAX_REQUEST_BODY_SIZE
       if (received > maxBytes) {
         return { tooLarge: true };
       }
-      text += decoder.decode(value, { stream: true });
+      text2 += decoder.decode(value, { stream: true });
     }
   } finally {
     reader.releaseLock();
   }
-  return { tooLarge: false, text: text + decoder.decode() };
+  return { tooLarge: false, text: text2 + decoder.decode() };
 }
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/server/sessionEventStore.js
@@ -68924,7 +69080,7 @@ data:
     const encoder = new TextEncoder();
     let streamController;
     let keepAliveTimer = void 0;
-    const readable = new ReadableStream({
+    const readable2 = new ReadableStream({
       start: (controller) => {
         streamController = controller;
       },
@@ -68961,7 +69117,7 @@ data:
       }
     });
     keepAliveTimer = this.startKeepAlive(streamController, encoder);
-    return new Response(readable, { headers });
+    return new Response(readable2, { headers });
   }
   /**
    * Replays events that would have been sent after the specified event ID
@@ -68999,7 +69155,7 @@ data:
       let keepAliveTimer = void 0;
       let replayedStreamId = void 0;
       let cancelled = false;
-      const readable = new ReadableStream({
+      const readable2 = new ReadableStream({
         start: (controller) => {
           streamController = controller;
         },
@@ -69057,7 +69213,7 @@ data:
       });
       this._resumableStreams.add(replayedStreamId);
       keepAliveTimer = this.startKeepAlive(streamController, encoder);
-      return new Response(readable, { headers });
+      return new Response(readable2, { headers });
     } catch (error62) {
       this.onerror?.(error62);
       return this.createJsonErrorResponse(500, -32e3, "Error replaying events");
@@ -69220,7 +69376,7 @@ data:
       const encoder = new TextEncoder();
       let streamController;
       let keepAliveTimer = void 0;
-      const readable = new ReadableStream({
+      const readable2 = new ReadableStream({
         start: (controller) => {
           streamController = controller;
         },
@@ -69289,7 +69445,7 @@ data:
       if (this._streamMapping.get(streamId)?.controller === streamController) {
         keepAliveTimer = this.startKeepAlive(streamController, encoder);
       }
-      return new Response(readable, { status: 200, headers });
+      return new Response(readable2, { status: 200, headers });
     } catch (error62) {
       this.onerror?.(error62);
       return this.createJsonErrorResponse(400, -32700, "Parse error", { data: String(error62) });
@@ -69603,7 +69759,7 @@ var STYLE = `/* Geist: Copyright 2024 The Geist Project Authors (github.com/verc
 @font-face{font-family:Geist;font-weight:100 900;src:url(data:font/woff2;base64,${GEIST}) format("woff2")}
 *{box-sizing:border-box}html{scroll-padding-top:20px}body{margin:0;min-height:100vh;display:flex;flex-direction:column;background:#FAFAF9;color:#16181D;font:17px/1.55 Geist,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
 main{flex:1}.l{max-width:1120px;margin:0 auto;padding:0 24px}.duo{display:grid;grid-template-columns:42% 58%;position:relative}.duo>*{min-width:0}.duo>:last-child{padding-left:48px}.duo>:first-child{padding-right:48px}.axe::before{content:"";position:absolute;top:0;bottom:0;left:42%;width:1px;background:#DEDEDA}
-.top{border-bottom:1px solid #E7E7E4}.top .l{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:72px}.top a{color:inherit;text-decoration:none}.top nav{display:flex;gap:26px;font-size:15px}.top nav a{padding:10px 0;white-space:nowrap}.top nav a:hover{text-decoration:underline;text-underline-offset:6px}.nom{display:flex;align-items:center;gap:10px;font-weight:600;font-size:18px;letter-spacing:-.015em;white-space:nowrap}
+.top{border-bottom:1px solid #E7E7E4}.top .l{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:72px}.top a{color:inherit;text-decoration:none}.top nav{display:flex;gap:26px;font-size:15px}.top nav a{padding:10px 0;white-space:nowrap}.top nav a:hover{text-decoration:underline;text-underline-offset:6px}.nom{padding-top:7px;font-weight:600;font-size:19px;line-height:1.1;letter-spacing:-.025em;white-space:nowrap}.nom span{display:inline-block;padding-bottom:3px;border-bottom:4px double #2456E6}
 h1{margin:0;font-size:clamp(34px,3.7vw,48px);line-height:1.08;font-weight:600;letter-spacing:-.04em;text-wrap:balance;overflow-wrap:break-word}h2{margin:0;font-size:22px;line-height:1.25;font-weight:600;letter-spacing:-.02em}p{margin:0 0 14px;text-wrap:pretty}.g{color:#5F6470}.intro{margin:20px 0 0;font-size:18px;color:#4A4F59}
 a{color:#2456E6;text-underline-offset:3px}a:hover{color:#16181D}:is(a,button,input,summary):focus-visible{outline:2px solid #2456E6;outline-offset:3px}
 .in{padding-block:64px 80px}.card{background:#fff;border-radius:14px;box-shadow:0 0 0 1px rgb(22 24 29/.12),0 28px 64px -28px rgb(22 24 29/.24)}.titre{display:flex;justify-content:space-between;align-items:center;gap:16px;min-height:56px;padding:0 32px;border-bottom:1px solid #E7E7E4;font-size:14px;color:#5F6470}.titre b{font-size:16px;font-weight:600;letter-spacing:-.01em;color:#16181D}.dans{padding:28px 32px 32px}
@@ -69613,6 +69769,8 @@ input[type=text],input[type=password]{width:100%;min-height:50px;font:inherit;pa
 fieldset{border:0;padding:0;margin:0 0 24px;min-width:0}legend{padding:0;margin-bottom:8px}.choix{display:grid;grid-template-columns:1fr 1fr;gap:10px}.w{display:flex;gap:11px;padding:13px 14px;border:1px solid #DEDEDA;border-radius:10px;font-weight:500;font-size:16px;line-height:1.35;cursor:pointer}.w small{display:block;margin-top:2px;font-size:14px;font-weight:400;letter-spacing:0;color:#5F6470}.w input{flex:none;width:18px;height:18px;margin:2px 0 0;accent-color:#2456E6}.w:hover{border-color:#16181D}.w:has(:checked){border-color:#2456E6;box-shadow:inset 0 0 0 1px #2456E6}
 .u{display:none}form:has(#w-user:checked) .u{display:block}form:has(#w-user:checked) .k{display:none}
 .b{display:flex;align-items:center;justify-content:center;width:100%;min-height:52px;padding:0 24px;font:500 16px/1.2 Geist,"Helvetica Neue",Arial,sans-serif;text-decoration:none;border:0;border-radius:10px;background:#16181D;color:#fff;cursor:pointer}.b:hover{background:#33363E;color:#fff}
+.essai{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-top:20px;padding:20px 32px;border:1px solid #DEDEDA;border-radius:14px;font-size:15px;line-height:1.45;color:#5F6470}.essai b{display:block;font-size:16px;font-weight:600;color:#16181D}.essai .b,.clair{flex:none;width:auto;min-height:46px;border:1px solid #C9C9C4;background:#fff;color:#16181D;white-space:nowrap}.essai .b:hover,.clair:hover{border-color:#16181D;background:#fff;color:#16181D}
+.q{margin:0;padding:0;list-style:none}.q li{padding:14px 0!important;border-top:1px solid #E7E7E4;font-weight:500;user-select:all}.q li:first-child{border-top:0;padding-top:0!important}.q small{display:block;margin-top:3px;font-size:15px;font-weight:400;color:#5F6470;user-select:none}
 .bad{margin:0 0 24px;padding:14px 16px;border-radius:10px;background:#FDF0EE;color:#96231A;font-size:16px;line-height:1.45}.retour{margin:18px 0 0;font-size:14px;line-height:1.55;color:#5F6470}.retour b{overflow-wrap:anywhere;color:#16181D;font-weight:500}
 .pas{margin:0;padding:0;list-style:none;counter-reset:p}.pas>li{counter-increment:p;position:relative;padding:0 0 20px 40px}.pas>li:last-child{padding-bottom:0}.pas>li::before{content:counter(p);position:absolute;left:0;top:1px;width:24px;height:24px;border-radius:50%;background:#ECECE8;font-size:14px;font-weight:600;line-height:24px;text-align:center}
 code{display:block;margin:0;padding:15px 18px;border:1px solid #DEDEDA;border-radius:10px;background:#fff;font:500 16px/1.45 Geist,"Helvetica Neue",Arial,sans-serif;overflow-wrap:anywhere;user-select:all}.bulle{display:inline-block;margin:0;padding:14px 18px;border-radius:14px 14px 4px;background:#2456E6;color:#fff;font-weight:500;line-height:1.45;user-select:all}
@@ -69620,14 +69778,13 @@ section{border-top:1px solid #E7E7E4;padding-block:36px}section p:last-child,sec
 details{border-bottom:1px solid #E7E7E4}details:first-of-type{margin-top:20px;border-top:1px solid #E7E7E4}summary{display:flex;justify-content:space-between;gap:16px;padding:16px 0;font-weight:600;cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}summary::after{content:"+";font-size:22px;line-height:1.1;font-weight:400;color:#2456E6}details[open]>summary::after{content:"\u2013"}details>div{padding:0 0 22px}
 .bas{border-top:1px solid #E7E7E4;font-size:14px;color:#5F6470}.bas .l{display:flex;flex-wrap:wrap;gap:6px 28px;padding-block:24px}.bas span{margin-right:auto}
 @media(max-width:900px){.duo{grid-template-columns:minmax(0,1fr)}.duo>:first-child,.duo>:last-child{padding-inline:0}.axe::before{display:none}.in{padding-block:36px 56px}.in.duo{row-gap:32px}section.duo{row-gap:12px;padding-block:28px}}
-@media(max-width:560px){.l{padding-inline:20px}.top .l{min-height:62px}.top nav{gap:18px;font-size:14px}.nom{font-size:16px}.titre{padding:0 18px;min-height:50px}.dans{padding:22px 18px 20px}.choix{grid-template-columns:1fr}.oui{margin-top:22px;font-size:15px}.intro{font-size:17px}.masque{display:none}}`;
+@media(max-width:560px){.l{padding-inline:20px}.top .l{min-height:62px}.top nav{gap:18px;font-size:14px}.nom{font-size:17px}.titre{padding:0 18px;min-height:50px}.essai{flex-direction:column;align-items:stretch;gap:14px;padding:18px}.dans{padding:22px 18px 20px}.choix{grid-template-columns:1fr}.oui{margin-top:22px;font-size:15px}.intro{font-size:17px}.masque{display:none}}`;
 var french = (s) => s.replace(/« /g, "\xAB\xA0").replace(/ ([»?!:;])(?=[\s<.,]|$)/g, "\xA0$1").replace("942 130 162 00020", "942\xA0130\xA0162\xA000020");
-var MARK = `<svg aria-hidden="true" width="26" height="26" viewBox="0 0 32 32"><path fill="#16181D" d="M7 3h7v8a5 5 0 0 1 0 10v8H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4z"/><path fill="#2456E6" d="M18 3h7a4 4 0 0 1 4 4v18a4 4 0 0 1-4 4h-7v-6.66a7.5 7.5 0 0 0 0-12.68z"/></svg>`;
-var ICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%2316181D' d='M7 3h7v8a5 5 0 0 1 0 10v8H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4z'/%3E%3Cpath fill='%232456E6' d='M18 3h7a4 4 0 0 1 4 4v18a4 4 0 0 1-4 4h-7v-6.66a7.5 7.5 0 0 0 0-12.68z'/%3E%3C/svg%3E";
+var ICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M3 11.5h26M3 20.5h26' stroke='%232456E6' stroke-width='5'/%3E%3C/svg%3E";
 var page = (title, body) => `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc2(title)} | Connecteur ACD</title><link rel="icon" href="${ICON}"><style>${STYLE}</style></head><body>
-<header class="top"><div class="l"><a class="nom" href="/" target="_blank" rel="noopener">${MARK}Connecteur ACD</a><nav aria-label="Pages"><a class="masque" href="/" target="_blank" rel="noopener">Mode d\u2019emploi</a><a href="/confidentialite" target="_blank" rel="noopener">Vos donn\xE9es</a></nav></div></header>
+<header class="top"><div class="l"><a class="nom" href="/" target="_blank" rel="noopener">Connecteur <span>ACD</span></a><nav aria-label="Pages"><a class="masque" href="/" target="_blank" rel="noopener">Mode d\u2019emploi</a><a href="/confidentialite" target="_blank" rel="noopener">Vos donn\xE9es</a></nav></div></header>
 <main>${french(body)}</main><footer class="bas"><div class="l"><span>Service ind\xE9pendant, sans lien avec la soci\xE9t\xE9 ACD.</span><a href="${CONTACT}" target="_blank" rel="noopener">Pr\xE9sentation et tarif</a><a href="https://github.com/maxencelobry/mcp-acd" target="_blank" rel="noopener">Code public</a></div></footer></body></html>`;
-var signIn = ({ request, client, redirect: redirect2, error: error62, typed = {} }) => {
+var signIn = ({ request, client, redirect: redirect2, error: error62, typed = {}, demo }) => {
   const user = typed.way !== "key", local = /^(localhost|127\.|\[::1\])/.test(redirect2 ?? "");
   return page("Connecter votre ACD", `<div class="l duo axe in"><div><h1>Connecter ${esc2(client)} \xE0 votre ACD</h1><p class="intro">Trois informations, une seule fois. Ensuite, vous posez vos questions dans votre IA.</p>
 <ul class="oui"><li>Lecture seule : rien ne peut \xEAtre modifi\xE9 dans votre comptabilit\xE9.</li><li>Votre cl\xE9 n\u2019est pas enregistr\xE9e sur notre serveur.</li><li>Ce que l\u2019IA lit est transmis \xE0 son \xE9diteur, sous votre compte.</li></ul></div>
@@ -69635,33 +69792,54 @@ var signIn = ({ request, client, redirect: redirect2, error: error62, typed = {}
 <div class="f"><label for="code">Code d\u2019acc\xE8s du cabinet</label><input id="code" name="code" type="text" value="${esc2(typed.code)}" placeholder="ABCDE-FGHJK-MNPQR" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="code-h" required${typed.code ? "" : " autofocus"}><p class="h" id="code-h">Remis \xE0 votre cabinet \xE0 l\u2019ouverture du service.</p></div>
 <div class="f"><label for="url">Adresse de votre ACD</label><input id="url" name="url" type="text" inputmode="url" value="${esc2(typed.url)}" placeholder="https://isuite.votre-cabinet.fr/cnx1225" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="url-h" required><p class="h" id="url-h">Ouvrez ACD dans votre navigateur et copiez toute l\u2019adresse de la page.</p></div>
 <fieldset><legend>Ce que vous voulez ouvrir</legend><div class="choix"><label class="w"><input type="radio" name="way" value="user" id="w-user"${user ? " checked" : ""}><span>Tout votre ACD<small>avec un utilisateur API</small></span></label><label class="w"><input type="radio" name="way" value="key"${user ? "" : " checked"}><span>Un seul dossier<small>avec une cl\xE9 API</small></span></label></div><p class="h u">Vous n\u2019avez qu\u2019une cl\xE9 API ? Choisissez \xAB Un seul dossier \xBB.</p></fieldset>
-<div class="f k"><label for="key">Cl\xE9 API</label><input id="key" name="key" type="password" autocomplete="off" aria-describedby="key-h"><p class="h" id="key-h">Dans le portail client d\u2019ACD : ic\xF4ne du profil, puis \xAB Mes cl\xE9s API \xBB.</p></div>
-<div class="u"><div class="f"><label for="user">Identifiant de l\u2019utilisateur API</label><input id="user" name="user" type="text" value="${esc2(typed.user)}" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="user-h"><p class="h" id="user-h">Un compte que votre cabinet cr\xE9e dans ACD : Administration, Outils i-Suite Expert, Gestion des Acc\xE8s API. Il ne voit que les dossiers que vous lui ouvrez.</p></div><div class="f"><label for="password">Son mot de passe</label><input id="password" name="password" type="password" autocomplete="new-password"></div></div>
-<button class="b">Connecter</button><p class="retour">Vous reviendrez ensuite sur ${local ? "l\u2019application de votre ordinateur" : `<b>${esc2(redirect2)}</b>`}. Si vous n\u2019avez pas lanc\xE9 cette connexion vous-m\xEAme, fermez cette page.</p><p class="retour" style="margin-top:8px">En vous connectant, vous acceptez les <a href="/confidentialite" target="_blank" rel="noopener">conditions sur les donn\xE9es</a>.</p></div></form></div></div>`);
+<div class="f k"><label for="key">Cl\xE9 API</label><input id="key" name="key" type="password" autocomplete="off" aria-describedby="key-h"><p class="h" id="key-h">Dans le portail client d\u2019ACD : ic\xF4ne du profil, puis \xAB Mes cl\xE9s API \xBB. <a href="/guide#cle" target="_blank" rel="noopener">Voir le guide</a></p></div>
+<div class="u"><div class="f"><label for="user">Identifiant de l\u2019utilisateur API</label><input id="user" name="user" type="text" value="${esc2(typed.user)}" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="user-h"><p class="h" id="user-h">Un compte que votre cabinet cr\xE9e dans ACD : Administration, Outils i-Suite Expert, Gestion des Acc\xE8s API. Il ne voit que les dossiers que vous lui ouvrez. <a href="/guide" target="_blank" rel="noopener">Comment le cr\xE9er</a></p></div><div class="f"><label for="password">Son mot de passe</label><input id="password" name="password" type="password" autocomplete="new-password"></div></div>
+<button class="b">Connecter</button><p class="retour">Vous reviendrez ensuite sur ${local ? "l\u2019application de votre ordinateur" : `<b>${esc2(redirect2)}</b>`}. Si vous n\u2019avez pas lanc\xE9 cette connexion vous-m\xEAme, fermez cette page.</p><p class="retour" style="margin-top:8px">En vous connectant, vous acceptez les <a href="/confidentialite" target="_blank" rel="noopener">conditions sur les donn\xE9es</a>.</p></div></form>${demo ? `<form class="essai" method="post" action="/approve"><input type="hidden" name="request" value="${esc2(request)}"><div><b>Pas encore de code ?</b>Essayez sur un cabinet invent\xE9.</div><button class="b" name="demo" value="1">Ouvrir la d\xE9mo</button></form>` : ""}</div></div>`);
 };
 var row = (title, body) => `<section class="duo"><h2>${title}</h2><div>${body}</div></section>`;
 var steps = (...list) => `<ol class="pas">${list.map((s) => `<li>${s}</li>`).join("")}</ol>`;
-var home = (url2) => {
-  const mcp = `${url2}/mcp`, claude = `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=ACD&connectorUrl=${encodeURIComponent(mcp)}`;
-  return page("Connecter votre ACD \xE0 une IA", `<div class="l"><div class="duo axe in"><div><h1>Connecter votre ACD \xE0 une IA</h1><p class="intro">Rien \xE0 installer. Pr\xE9parez votre code d\u2019acc\xE8s, l\u2019adresse de votre ACD et un utilisateur API.</p><p class="intro" style="font-size:16px">Pas encore de code ? <a href="${CONTACT}">Prenez rendez-vous</a>.</p></div>
+var claudeLink = (url2) => `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=ACD&connectorUrl=${encodeURIComponent(`${url2}/mcp`)}`;
+var home = (url2, demo) => {
+  const mcp = `${url2}/mcp`, claude = claudeLink(url2);
+  return page("Connecter votre ACD \xE0 une IA", `<div class="l"><div class="duo axe in"><div><h1>Connecter votre ACD \xE0 une IA</h1><p class="intro">Rien \xE0 installer. Pr\xE9parez votre code d\u2019acc\xE8s, l\u2019adresse de votre ACD et un utilisateur API.</p><p class="intro" style="font-size:16px">Pas encore de code ? ${demo ? '<a href="/demo">Essayez la d\xE9mo</a> ou <a' : "<a"} href="${CONTACT}">prenez rendez-vous</a>.</p></div>
 <div><div class="card"><div class="titre"><b>Avec Claude</b><span>Deux minutes</span></div><div class="dans">${steps("Cliquez sur le bouton ci-dessous. Claude s\u2019ouvre avec tout d\xE9j\xE0 rempli.", "Cliquez sur \xAB Ajouter \xBB, puis sur \xAB Connecter \xBB.", "Remplissez la page qui s\u2019ouvre, et posez votre premi\xE8re question.")}<a class="b" style="margin-top:26px" href="${esc2(claude)}">Ajouter \xE0 Claude</a></div></div></div></div>
 ${row("Avec une autre IA", `<p>Donnez-lui cette adresse :</p><code>${esc2(mcp)}</code>
 <details><summary>ChatGPT</summary><div><p>Il faut une offre Business, Enterprise ou Edu, et un compte administrateur.</p>${steps("Ouvrez les plugins, cliquez sur \xAB + \xBB, puis ajoutez un serveur MCP personnalis\xE9.", "Nommez-le ACD, collez l\u2019adresse et choisissez OAuth.", "Remplissez la page qui s\u2019ouvre.")}</div></details>
 <details><summary>Mistral</summary><div><p>Il faut un compte administrateur.</p>${steps("Ouvrez les connecteurs et ajoutez un connecteur MCP personnalis\xE9.", "Nommez-le ACD, collez l\u2019adresse, puis cliquez sur \xAB Connecter \xBB.", "Remplissez la page qui s\u2019ouvre.")}</div></details>
 <details><summary>Microsoft Copilot Studio</summary><div>${steps("Dans votre agent, ajoutez un outil de type Model Context Protocol.", "Collez l\u2019adresse et choisissez OAuth 2.0, d\xE9couverte dynamique.", "Cr\xE9ez la connexion et remplissez la page qui s\u2019ouvre.")}</div></details>`)}
-${row("Quel acc\xE8s donner", "<p><b>Tout votre ACD, avec un utilisateur API.</b> Votre cabinet le cr\xE9e dans ACD : Administration, Outils i-Suite Expert, Gestion des Acc\xE8s API. Vous choisissez les dossiers qu\u2019il peut voir.</p><p>Si un autre logiciel lit d\xE9j\xE0 votre ACD avec le compte d\u2019un collaborateur, pr\xE9venez son \xE9diteur avant : d\xE8s qu\u2019un utilisateur API existe, les comptes ordinaires n\u2019ont plus acc\xE8s \xE0 l\u2019API.</p><p><b>Un seul dossier, avec une cl\xE9 API.</b> Dans le portail client d\u2019ACD : ic\xF4ne du profil, puis \xAB Mes cl\xE9s API \xBB. Pratique pour un premier essai.</p><p>Pour couper l\u2019acc\xE8s, supprimez l\u2019utilisateur ou la cl\xE9 dans ACD.</p>")}
+${row("Quel acc\xE8s donner", '<p><b>Tout votre ACD, avec un utilisateur API.</b> Votre cabinet le cr\xE9e dans ACD : Administration, Outils i-Suite Expert, Gestion des Acc\xE8s API. Vous choisissez les dossiers qu\u2019il peut voir.</p><p>Si un autre logiciel lit d\xE9j\xE0 votre ACD avec le compte d\u2019un collaborateur, pr\xE9venez son \xE9diteur avant : d\xE8s qu\u2019un utilisateur API existe, les comptes ordinaires n\u2019ont plus acc\xE8s \xE0 l\u2019API.</p><p><a href="/guide">Le guide, \xE9tape par \xE9tape</a></p><p><b>Un seul dossier, avec une cl\xE9 API.</b> Dans le portail client d\u2019ACD : ic\xF4ne du profil, puis \xAB Mes cl\xE9s API \xBB. Pratique pour un premier essai.</p><p>Pour couper l\u2019acc\xE8s, supprimez l\u2019utilisateur ou la cl\xE9 dans ACD.</p>')}
 ${row("Premi\xE8re question \xE0 poser", '<p class="bulle">Fais la revue de ce dossier avant la cl\xF4ture.</p>')}</div>`);
 };
+var guide = () => page("Cr\xE9er l\u2019acc\xE8s dans ACD", `<div class="l"><div class="in" style="max-width:760px"><h1>Cr\xE9er l\u2019acc\xE8s dans ACD</h1><p class="intro">Comptez dix minutes, avec la personne qui administre ACD au cabinet. \xC0 la fin, vous avez une adresse, un identifiant et un mot de passe.</p></div>
+${row("Avant de commencer", `<ul><li>Votre cabinet a i-Suite Expert, et il s\u2019ouvre depuis l\u2019ext\xE9rieur du cabinet.</li><li>La Suite Expert et ses services web sont \xE0 jour.</li><li>Les dossiers \xE0 lire sont partag\xE9s : menu i-Suite Expert, Gestion du partage, \xAB Activer \xBB, puis \xAB Valider \xBB.</li></ul>`)}
+${row("1. Trouver l\u2019adresse", `<p>Dans Dia Client, ouvrez le menu Accueil, puis Accueil ACD. Votre navigateur s\u2019ouvre : copiez toute l\u2019adresse de la page.</p><p>Elle contient le serveur et la r\xE9f\xE9rence de connexion, par exemple :</p><code>https://isuite.votre-cabinet.fr/cnx1225</code>`)}
+${row("2. Cr\xE9er l\u2019utilisateur API", `<p><b>\xC0 v\xE9rifier d\u2019abord.</b> D\xE8s qu\u2019un utilisateur API existe, les comptes des collaborateurs ne peuvent plus servir \xE0 l\u2019API. Ils continuent de marcher dans ACD. Si un autre logiciel lit votre ACD avec le compte d\u2019un collaborateur, pr\xE9venez son \xE9diteur avant.</p>${steps("Ouvrez le menu Administration, Outils i-Suite Expert, Gestion des Acc\xE8s API.", "Cochez \xAB Oui \xBB pour activer la s\xE9curisation de l\u2019acc\xE8s aux API.", "Cr\xE9ez un utilisateur API et donnez-lui un code, un libell\xE9 et un mot de passe. Par exemple, code IA et libell\xE9 Connecteur IA.", "Limitez les cabinets et les dossiers qu\u2019il peut ouvrir. Pour un essai, un seul dossier suffit.")}<p style="margin-top:20px">Le code est l\u2019identifiant \xE0 saisir sur notre page. Le m\xEAme \xE9cran propose de migrer des collaborateurs en acc\xE8s API : n\u2019y touchez pas pour cela, cette action est irr\xE9versible.</p>`)}
+${row("3. Connecter", `${steps("Dans votre IA, lancez la connexion. Notre page s\u2019ouvre.", "Collez l\u2019adresse, choisissez \xAB Tout votre ACD \xBB, puis saisissez le code et le mot de passe de l\u2019utilisateur API.", "Demandez \xE0 votre IA : \xAB Liste mes dossiers. \xBB")}<p style="margin-top:20px"><a href="/">Ajouter le connecteur \xE0 votre IA</a></p>`)}
+<section class="duo" id="cle"><h2>Pour un seul dossier</h2><div><p>Une cl\xE9 API suffit, sans rien changer aux acc\xE8s du cabinet. Il faut i-Suite Expert 25.29 ou plus r\xE9cent.</p>${steps("Ouvrez le portail client du dossier.", "Cliquez sur l\u2019ic\xF4ne du profil, puis sur \xAB Mes cl\xE9s API \xBB.", "Cr\xE9ez une cl\xE9, donnez-lui un nom et une dur\xE9e, et copiez-la tout de suite : ACD ne l\u2019affiche qu\u2019une fois.")}<p style="margin-top:20px">Sur notre page, choisissez \xAB Un seul dossier \xBB et collez-la.</p></div></section>
+${row("Si \xE7a bloque", `<ul><li><b>\xAB Identifiant refus\xE9 \xBB.</b> V\xE9rifiez le code et le mot de passe. Apr\xE8s cinq erreurs, ACD bloque l\u2019utilisateur dix minutes.</li><li><b>\xAB ACD ne r\xE9pond pas \xBB.</b> Essayez l\u2019adresse depuis un t\xE9l\xE9phone, hors du wifi du cabinet. Si la page ne s\u2019ouvre pas, votre i-Suite n\u2019est joignable que de l\u2019int\xE9rieur.</li><li><b>Un dossier manque.</b> V\xE9rifiez les droits de l\u2019utilisateur API et le partage du dossier.</li></ul>`)}
+${row("Couper l\u2019acc\xE8s", `<p>Dans le m\xEAme \xE9cran d\u2019ACD, supprimez l\u2019utilisateur API, ou la cl\xE9 dans \xAB Mes cl\xE9s API \xBB. L\u2019acc\xE8s s\u2019arr\xEAte aussit\xF4t.</p>`)}</div>`);
+var demoPage = (url2) => page("Essayer la d\xE9mo", `<div class="l"><div class="duo axe in"><div><h1>Essayez sur un cabinet invent\xE9</h1><p class="intro">Aucun code, aucun ACD, aucune inscription chez nous. Les soci\xE9t\xE9s et les chiffres sont faux, les r\xE9ponses sont calcul\xE9es pour de vrai.</p></div>
+<div><div class="card"><div class="titre"><b>Avec Claude</b><span>Une minute</span></div><div class="dans">${steps("Cliquez sur le bouton. Claude s\u2019ouvre avec tout d\xE9j\xE0 rempli.", "Cliquez sur \xAB Ajouter \xBB, puis sur \xAB Connecter \xBB.", "En bas de la page qui s\u2019ouvre, cliquez sur \xAB Ouvrir la d\xE9mo \xBB.")}<a class="b" style="margin-top:26px" href="${esc2(claudeLink(url2))}">Ajouter \xE0 Claude</a></div></div></div></div>
+${row("Ce que vous pouvez demander", `<ul class="q">${DEMO_QUESTIONS.map(([q, why]) => `<li>${q}<small>${why}</small></li>`).join("")}</ul>`)}
+${row("Avec une autre IA", `<p>ChatGPT, Mistral et Copilot Studio se connectent avec la m\xEAme adresse. <a href="/">Voir comment faire</a></p>`)}
+${row("Passer \xE0 vos vrais dossiers", `<p><a href="${CONTACT}">Prenez rendez-vous</a> pour recevoir le code de votre cabinet. D\xE9connectez ensuite la d\xE9mo dans votre IA et reconnectez-la avec ce code.</p>`)}</div>`);
+var DEMO_QUESTIONS = [
+  ["Quels clients du cabinet dois-je appeler en premier, et pourquoi ?", "Les quarante dossiers sont pass\xE9s en revue."],
+  ["Fais la revue du dossier TILLEULS avant la cl\xF4ture.", "Un restaurant dont la caisse pose un probl\xE8me."],
+  ["Pourquoi la tr\xE9sorerie de MARTEL se d\xE9grade-t-elle ?", "Une menuiserie en baisse, avec des factures en retard."],
+  ["Y a-t-il des factures saisies deux fois chez ATLAS ?", "La r\xE9ponse cite les \xE9critures."],
+  ["Pr\xE9pare le point d\u2019activit\xE9 de NOVA \xE0 remettre au client.", "Vous recevez un document pr\xEAt \xE0 imprimer."]
+];
 var privacy = () => page("Vos donn\xE9es", `<div class="l"><div class="in" style="max-width:760px"><h1>Vos donn\xE9es</h1><p class="intro">Ces conditions couvrent le connecteur en ligne. Elles valent contrat de sous-traitance au sens de l\u2019article 28 du RGPD.</p></div>
 ${row("Qui fait quoi", `<p>Votre cabinet d\xE9cide des dossiers \xE0 ouvrir et des questions \xE0 poser. Maxence Lobry EI (SIRET 942 130 162 00020, 2 square Chardin, 78150 Le Chesnay-Rocquencourt) fait fonctionner le connecteur pour lui, et seulement pour cela.</p>`)}
 ${row("Ce qui passe par le connecteur", `<p>Les donn\xE9es comptables que l\u2019IA demande pour vous r\xE9pondre : comptes, \xE9critures, factures, noms de clients, de fournisseurs ou de salari\xE9s. L\u2019acc\xE8s est en lecture seule.</p>`)}
-${row("Ce qui est conserv\xE9", `<ul><li>Aucune donn\xE9e comptable n\u2019est \xE9crite sur le disque du serveur.</li><li>Votre cl\xE9 ou votre mot de passe ACD voyage chiffr\xE9 dans la connexion de votre IA. Le serveur le garde en m\xE9moire tant qu\u2019il sert, puis une vingtaine de minutes.</li><li>Un rapport ou un FEC \xE0 t\xE9l\xE9charger reste en m\xE9moire quinze minutes.</li><li>Le journal technique garde l\u2019heure et l\u2019adresse IP des appels, quatorze jours, sans leur contenu.</li></ul>`)}
+${row("Ce qui est conserv\xE9", `<ul><li>Aucune donn\xE9e comptable n\u2019est \xE9crite sur le disque du serveur.</li><li>Votre cl\xE9 ou votre mot de passe ACD voyage chiffr\xE9 dans la connexion de votre IA. Le serveur le garde en m\xE9moire tant qu\u2019il sert, puis une vingtaine de minutes.</li><li>Un rapport ou un FEC \xE0 t\xE9l\xE9charger reste en m\xE9moire quinze minutes.</li><li>Le journal technique garde quatorze jours l\u2019heure et l\u2019adresse IP des appels, le cabinet qui s\u2019est connect\xE9, l\u2019IA utilis\xE9e et le nombre d\u2019appels. Il ne contient aucune donn\xE9e comptable ni aucune question.</li></ul>`)}
 ${row("Qui d\u2019autre voit ces donn\xE9es", `<p>L\u2019\xE9diteur de l\u2019IA que vous avez choisie (Anthropic, OpenAI, Mistral ou Microsoft) re\xE7oit ce qu\u2019elle lit, selon votre contrat avec lui. V\xE9rifiez-le au regard du secret professionnel avant d\u2019ouvrir un vrai dossier. Le serveur est lou\xE9 chez OVH, \xE0 Gravelines, en France. Aucun autre prestataire n\u2019intervient, et vous serez pr\xE9venu avant tout changement.</p>`)}
 ${row("S\xE9curit\xE9", `<p>Les \xE9changes sont chiffr\xE9s sur tout le trajet, de votre IA au serveur et du serveur \xE0 votre ACD. Chaque cabinet a son code, qui peut \xEAtre coup\xE9 \xE0 tout moment. En cas d\u2019incident touchant vos donn\xE9es, vous \xEAtes pr\xE9venu dans les 48 heures.</p>`)}
 ${row("Vos droits et la fin du service", `<p>Toutes les informations n\xE9cessaires pour contr\xF4ler ces engagements vous sont donn\xE9es sur demande, et le code du connecteur est <a href="https://github.com/maxencelobry/mcp-acd">public</a>. Si une personne exerce ses droits, vous recevez l\u2019aide utile pour lui r\xE9pondre. Pour arr\xEAter, supprimez la cl\xE9 dans ACD et demandez la coupure du code : il ne reste alors rien \xE0 effacer.</p>`)}
 ${row("Limites", `<p>L\u2019IA peut se tromper. Ses r\xE9ponses sont des pistes que le cabinet v\xE9rifie, et ne remplacent pas son travail. Service ind\xE9pendant, sans lien avec la soci\xE9t\xE9 ACD.</p>`)}
 ${row("Une question", `<p><a href="mailto:maxencelobryz@gmail.com">maxencelobryz@gmail.com</a></p>`)}</div>`);
-var hostedPages = { signIn, home, privacy, notice: (title, text) => page(title, `<div class="l in" style="max-width:720px"><h1>${esc2(title)}</h1><p class="intro">${esc2(text)}</p></div>`) };
+var hostedPages = { signIn, home, privacy, guide, demo: demoPage, notice: (title, text2) => page(title, `<div class="l in" style="max-width:720px"><h1>${esc2(title)}</h1><p class="intro">${esc2(text2)}</p></div>`) };
 
 // server/http.js
 var HOUR2 = 3600;
@@ -69730,11 +69908,11 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
   const secretOf = (id, c) => c.token_endpoint_auth_method === "none" ? {} : { client_secret: mac3(`secret ${id}`), client_secret_expires_at: 0 };
   const consent = (request, error62, typed) => {
     const { client, redirect: redirect2 } = open2("request", request) ?? {};
-    if (door.hosted) return hostedPages.signIn({ request, client, redirect: redirect2, error: error62, typed });
+    if (door.hosted) return hostedPages.signIn({ request, client, redirect: redirect2, error: error62, typed, demo: door.demo });
     return page2("Connect to ACD", `<h1>Connect ${esc3(client)} to your ACD files</h1><p>It will be able to ${acd.canWrite ? "read <b>and write</b>" : "read"} the accounting this server opens, and what it reads is sent to its provider.</p><p>You will be sent back to <b>${esc3(redirect2)}</b>. Continue only if you have just started this yourself.</p>
 <form method="post" action="/approve"><input type="hidden" name="request" value="${esc3(request)}"><label for="k">Access key</label><input id="k" name="key" type="password" autocomplete="off" required autofocus>${error62 ? `<p class="bad" role="alert">${esc3(error62)}</p>` : ""}<button>Connect</button></form>`);
   };
-  const notice = (title, text) => door.hosted ? hostedPages.notice(title, text) : page2(title, `<h1>${esc3(title)}</h1><p>${esc3(text)}</p>`);
+  const notice = (title, text2) => door.hosted ? hostedPages.notice(title, text2) : page2(title, `<h1>${esc3(title)}</h1><p>${esc3(text2)}</p>`);
   const html = (res, status, body) => res.status(status).set({ "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:; frame-ancestors 'none'; base-uri 'none'", "x-frame-options": "DENY", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-store, no-transform" }).type("html").send(body);
   const tokens = (clientId, grant) => ({ access_token: sign("access", { clientId, grant }, HOUR2), refresh_token: sign("refresh", { clientId, grant }, 90 * 24 * HOUR2), token_type: "bearer", expires_in: HOUR2 });
   const readCode = (client, code) => {
@@ -69742,13 +69920,22 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
     if (!c || c.clientId !== client.client_id) throw new InvalidGrantError("Invalid or expired code");
     return c;
   };
+  const forUs = (resource, client) => {
+    if (!resource) return client && console.error(`mcp-acd: no resource named by ${String(client.client_name).replace(/[^\p{L}\p{N} .()-]/gu, "").slice(0, 40)}`);
+    if (resource.origin !== publicUrl) throw new InvalidTargetError("This server only signs people in for itself");
+  };
   const provider = {
     clientsStore: {
       registerClient: (c) => {
         const kept = { redirect_uris: c.redirect_uris.map(String), client_name: String(c.client_name ?? "An assistant").slice(0, 80), token_endpoint_auth_method: c.token_endpoint_auth_method ?? "client_secret_post", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] };
         const refused = kept.redirect_uris.find((u) => !door.mayGoBackTo(u));
         if (refused !== void 0 || kept.redirect_uris.length > 10) {
-          console.error(`mcp-acd: sign-in refused for ${String(refused).slice(0, 120).split(/[?#]/)[0]}`);
+          let host = "an unreadable address";
+          try {
+            host = new URL(refused).host.slice(0, 120) || new URL(refused).protocol;
+          } catch {
+          }
+          console.error(`mcp-acd: sign-in refused for ${host}`);
           throw new InvalidClientMetadataError("This redirect address is not one of a known assistant");
         }
         const client_id = sign("client", kept);
@@ -69760,11 +69947,13 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
       }
     },
     authorize: async (client, p, res) => {
+      forUs(p.resource, client);
       const u = new URL(p.redirectUri);
       html(res, 200, consent(sign("request", { clientId: client.client_id, client: client.client_name, redirect: u.host || u.protocol, redirectUri: p.redirectUri, challenge: p.codeChallenge, state: p.state }, 1800)));
     },
     challengeForAuthorizationCode: async (client, code) => readCode(client, code).challenge,
-    exchangeAuthorizationCode: async (client, code, _verifier, redirectUri) => {
+    exchangeAuthorizationCode: async (client, code, _verifier, redirectUri, resource) => {
+      forUs(resource);
       const c = readCode(client, code);
       if (redirectUri !== void 0 && redirectUri !== c.redirectUri) throw new InvalidGrantError("redirect_uri does not match");
       for (const [id, exp] of usedCodes) if (exp < now()) usedCodes.delete(id);
@@ -69772,7 +69961,8 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
       usedCodes.set(c.id, c.exp);
       return tokens(client.client_id, c.grant);
     },
-    exchangeRefreshToken: async (client, token) => {
+    exchangeRefreshToken: async (client, token, _scopes, resource) => {
+      forUs(resource);
       const t = open2("refresh", token);
       if (t?.clientId !== client.client_id || !door.active(t.grant)) throw new InvalidGrantError("Invalid or expired refresh token");
       return tokens(client.client_id, t.grant);
@@ -69803,6 +69993,15 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
   describe3(["/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"], { resource: `${publicUrl}/mcp`, authorization_servers: [publicUrl], scopes_supported: ["offline_access"], bearer_methods_supported: ["header"], resource_name: "ACD (mcp-acd)" });
   describe3("/.well-known/oauth-authorization-server", { issuer: publicUrl, authorization_endpoint: `${publicUrl}/authorize`, token_endpoint: `${publicUrl}/token`, registration_endpoint: `${publicUrl}/register`, response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["client_secret_post", "client_secret_basic", "none"], scopes_supported: ["offline_access"], authorization_response_iss_parameter_supported: true });
   const limit = (max, minutes) => ({ rateLimit: { max, windowMs: minutes * 6e4, validate: false } });
+  app.use("/authorize", (_req, res, next) => {
+    const go = res.redirect.bind(res);
+    res.redirect = (status, to) => {
+      const u = new URL(to);
+      u.searchParams.set("iss", publicUrl);
+      go(status, u.href);
+    };
+    next();
+  });
   app.use("/authorize", authorizationHandler({ provider, ...limit(200, 15) }));
   app.use("/token", tokenHandler({ provider, ...limit(2e3, 15) }));
   app.use("/register", clientRegistrationHandler({ clientsStore: provider.clientsStore, clientIdGeneration: false, clientSecretExpirySeconds: 0, ...limit(300, 60) }));
@@ -69821,6 +70020,7 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
       return html(res, 401, consent(body.request, e instanceof AcdError ? e.message : "Error", body));
     }
     mine.n--;
+    door.entered?.(grant, r.client, req.ip);
     const to = new URL(r.redirectUri);
     to.searchParams.set("code", sign("code", { id: randomUUID(), clientId: r.clientId, redirectUri: r.redirectUri, challenge: r.challenge, grant }, 300));
     if (r.state !== void 0) to.searchParams.set("state", r.state);
@@ -69836,11 +70036,37 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
     }
     res.status(401).set("www-authenticate", `Bearer ${token ? 'error="invalid_token", ' : ""}resource_metadata="${publicUrl}/.well-known/oauth-protected-resource/mcp"`).json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Sign in first" } });
   };
+  const whenGone = (req, res, run) => {
+    const { socket } = req;
+    let left = false;
+    const leave = () => {
+      if (left) return;
+      left = true;
+      res.off("close", leave);
+      socket.off("close", leave);
+      run();
+    };
+    res.on("close", leave);
+    socket.on("close", leave);
+    return leave;
+  };
+  const gone = (req, res) => res.closed || res.destroyed || req.socket.destroyed;
+  const downloads = /* @__PURE__ */ new Map();
   app.get("/files/:token", async (req, res) => {
     try {
       const f = door.file ? await door.file(req.params.token) : open2("file", req.params.token);
       if (!f) throw new AcdError("expired");
-      res.set({ "cache-control": "private, no-store", "content-security-policy": "sandbox", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" }).attachment(f.name).send(Buffer.from(f.bytes ?? await readShared(acd.folder, f.name)));
+      const bytes = f.bytes ?? await readShared(acd.folder, f.name), who = f.firm ?? "", mine = downloads.get(who) ?? 0;
+      if (gone(req, res)) return;
+      if (mine >= 6 || [...downloads.values()].reduce((t, n) => t + n, 0) >= 30) return html(res, 429, door.hosted ? notice("Trop de t\xE9l\xE9chargements \xE0 la fois", "Rouvrez ce lien dans un instant.") : notice("Too many downloads at once", "Open this link again in a moment."));
+      downloads.set(who, mine + 1);
+      const clock = setTimeout(() => res.destroy(), 12e4);
+      whenGone(req, res, () => {
+        clearTimeout(clock);
+        if (downloads.get(who) > 1) downloads.set(who, downloads.get(who) - 1);
+        else downloads.delete(who);
+      });
+      res.set({ "cache-control": "private, no-store", "content-security-policy": "sandbox", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" }).attachment(f.name).send(bytes);
     } catch {
       html(res, 404, door.hosted ? notice("Ce lien a expir\xE9", "Redemandez le fichier \xE0 votre assistant.") : notice("This link has expired", "Ask your assistant for the file again."));
     }
@@ -69848,26 +70074,34 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
   let running = 0;
   app.post("/mcp", signedIn, import_express4.default.json({ limit: door.hosted ? "200kb" : "2mb" }), async (req, res) => {
     if (door.hosted && Array.isArray(req.body)) return res.status(400).json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Send one message at a time." } });
-    const slow = door.slowDown(req.grant), task = !slow && door.task?.(req.grant), busy = door.task ? !slow && !task : running >= 60;
+    if (gone(req, res)) return;
+    const slow = door.slowDown(req.grant), task = !slow && await door.task?.(req.grant, () => gone(req, res)), busy = door.task ? !slow && !task : running >= 60;
+    if (gone(req, res)) return task && task.end();
     if (busy || slow) return res.status(busy ? 503 : 429).set("retry-after", "30").json({ jsonrpc: "2.0", id: null, error: { code: -32002, message: "Too many requests at once. Try again in a moment." } });
     running++;
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: void 0, enableJsonResponse: true }), server = createServer3(door.acd(req.grant, publicUrl, task));
-    const last = task && setTimeout(() => res.headersSent ? res.destroy() : res.status(504).json({ jsonrpc: "2.0", id: null, error: { code: -32003, message: "This took too long." } }), task.time + 3e3);
-    res.on("close", () => {
+    let transport, server, last;
+    const leave = whenGone(req, res, () => {
       running--;
       if (task) {
         clearTimeout(last);
         task.end();
       }
-      transport.close();
-      server.close();
+      transport?.close();
+      server?.close();
     });
+    transport = new StreamableHTTPServerTransport({ sessionIdGenerator: void 0, enableJsonResponse: true });
+    server = createServer3(door.acd(req.grant, publicUrl, task));
+    last = task && setTimeout(() => {
+      if (res.headersSent) res.destroy();
+      else res.status(504).json({ jsonrpc: "2.0", id: null, error: { code: -32003, message: "This took too long." } });
+      leave();
+    }, task.time + 3e3);
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
   });
   app.all("/mcp", signedIn, (_req, res) => res.status(405).set("allow", "POST").json({ jsonrpc: "2.0", id: null, error: { code: -32e3, message: "Use POST" } }));
-  app.get("/", (_req, res) => html(res, 200, door.hosted ? hostedPages.home(publicUrl) : page2("mcp-acd", `<h1>mcp-acd is running</h1><p>Add this address to your assistant:</p><p><b>${esc3(publicUrl)}/mcp</b></p>`)));
-  if (door.hosted) app.get("/confidentialite", (_req, res) => html(res, 200, hostedPages.privacy()));
+  app.get("/", (_req, res) => html(res, 200, door.hosted ? hostedPages.home(publicUrl, door.demo) : page2("mcp-acd", `<h1>mcp-acd is running</h1><p>Add this address to your assistant:</p><p><b>${esc3(publicUrl)}/mcp</b></p>`)));
+  if (door.hosted) for (const [path, make] of [["/confidentialite", hostedPages.privacy], ["/guide", hostedPages.guide], ...door.demo ? [["/demo", hostedPages.demo]] : []]) app.get(path, (_req, res) => html(res, 200, make(publicUrl)));
   app.use((_req, res) => res.status(404).json({ error: "not_found" }));
   app.use((_err, _req, res, _next) => {
     if (!res.headersSent) res.status(400).json({ error: "bad_request" });
@@ -69876,69 +70110,214 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
 }
 
 // server/report.js
+import { readFileSync as readFileSync2 } from "node:fs";
+var INK = "#16181D";
+var BLUE = "#2456E6";
+var RED = "#C9372C";
+var GREY = "#858B97";
+var LOGO_MAX = 300 * 1024;
 var esc4 = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-var euro = (n) => `${Math.round(n).toLocaleString("fr-FR")} \u20AC`.replace(/-/g, "\u2212");
-var short = (n) => (Math.abs(n) >= 1e6 ? `${(n / 1e6).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} M\u20AC` : Math.abs(n) >= 1e4 ? `${Math.round(n / 1e3).toLocaleString("fr-FR")} k\u20AC` : euro(n)).replace(/-/g, "\u2212");
-var percent = (n) => `${n > 0 ? "+" : ""}${n.toLocaleString("fr-FR", { maximumFractionDigits: 1 })} %`.replace(/-/g, "\u2212");
-var MONTHS = ["janv.", "f\xE9vr.", "mars", "avr.", "mai", "juin", "juil.", "ao\xFBt", "sept.", "oct.", "nov.", "d\xE9c."];
-var monthName = (m) => MONTHS[Number(m.slice(5, 7)) - 1];
-var frDate = (d) => d.split("-").reverse().join("/");
+var cssText = (s) => `"${[...s].map((c) => /[A-Za-z0-9]/.test(c) ? c : `\\${c.codePointAt(0).toString(16)} `).join("")}"`;
+var clean = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+var texts = (l) => (l ?? []).map((t) => clean(t).replace(/ (?=[?!:;»%€])|(?<=«) |(?<=\d) (?=\d{3}(?!\d))/g, "\xA0")).filter(Boolean);
+var cut = (s, max) => [...s].length > max ? `${[...s].slice(0, max - 1).join("").trimEnd()}\u2026` : s;
+var minus = (s) => s.replace(/-/g, "\u2212").replace(/\u202f/g, "\xA0");
+var euro = (n) => minus(`${(Math.round(n) + 0).toLocaleString("fr-FR")} \u20AC`);
+var signed = (n) => Math.round(n) > 0 ? `+${euro(n)}` : euro(n);
+var percent = (n, sign = true) => minus(`${sign && n > 0 ? "+" : ""}${(Math.round(n * 10) / 10 + 0).toLocaleString("fr-FR", { minimumFractionDigits: 1 })} %`);
+var scale = (max) => {
+  const [k, unit, maximumFractionDigits] = max >= 1e6 ? [1e6, "M\u20AC", 2] : max >= 1e5 ? [1e3, "k\u20AC", 0] : max >= 1e4 ? [1e3, "k\u20AC", 1] : [1, "\u20AC", 0];
+  return (v) => !Math.round(v) ? "0" : minus(`${(v / k).toLocaleString("fr-FR", { maximumFractionDigits })} ${unit}`);
+};
+var MONTHS = ["janvier", "f\xE9vrier", "mars", "avril", "mai", "juin", "juillet", "ao\xFBt", "septembre", "octobre", "novembre", "d\xE9cembre"];
+var SHORT = ["janv.", "f\xE9vr.", "mars", "avr.", "mai", "juin", "juil.", "ao\xFBt", "sept.", "oct.", "nov.", "d\xE9c."];
+var monthOf = (m) => MONTHS[Number(m.slice(5, 7)) - 1];
+var monthYear = (m) => `${monthOf(m)} ${m.slice(0, 4)}`;
+var longDate = (d, year = true) => `${d.slice(8) === "01" ? "1er" : Number(d.slice(8))} ${monthOf(d)}${year ? ` ${d.slice(0, 4)}` : ""}`;
+var slashes = (d) => d.split("-").reverse().join("/");
+var rgb = (hex3) => [1, 3, 5].map((i) => parseInt(hex3.slice(i, i + 2), 16));
+var contrast = (hex3) => {
+  const [r, g, b] = rgb(hex3).map((c) => c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4);
+  return 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05);
+};
+function readable(hex3, target) {
+  if (contrast(hex3) >= target) return hex3;
+  const c = rgb(hex3).map((v) => v / 255), high = Math.max(...c), low = Math.min(...c), light = (high + low) / 2, spread = high - low, sat = spread && spread / (1 - Math.abs(2 * light - 1));
+  for (let l = light; ; l -= 0.01) {
+    const s = sat * (1 - Math.abs(2 * l - 1)), out = `#${c.map((v) => Math.round(Math.max(0, l + (spread ? (v - light) / spread * s : 0)) * 255).toString(16).padStart(2, "0")).join("")}`;
+    if (contrast(out) >= target) return out;
+  }
+}
+var reddish = (hex3) => {
+  const [r, g, b] = rgb(hex3), high = Math.max(r, g, b), low = Math.min(r, g, b);
+  return r === high && high - low > high * 0.25 && Math.abs(g - b) < (high - low) * 0.65;
+};
+function readBrand(env = process.env) {
+  const set2 = (v) => v && !v.includes("${") ? v.trim() : "", logo = set2(env.ACD_FIRM_LOGO), type = { png: "png", jpg: "jpeg", jpeg: "jpeg", webp: "webp", svg: "svg+xml" }[logo.split(".").at(-1).toLowerCase()];
+  if (logo && !type) throw new AcdError("ACD_FIRM_LOGO must be a png, jpg, webp or svg file.");
+  let data = "";
+  try {
+    data = logo && readFileSync2(logo).toString("base64");
+  } catch {
+    throw new AcdError("ACD_FIRM_LOGO: this file cannot be read.");
+  }
+  const firm = { name: set2(env.ACD_FIRM_NAME), logo: data && `data:image/${type};base64,${data}`, color: set2(env.ACD_FIRM_COLOR) };
+  return firm.name || firm.logo || firm.color ? readFirm(firm) : void 0;
+}
+function readFirm(firm, firmName) {
+  const name = clean(firm?.name) || clean(firmName), logo = firm?.logo || null, color = firm?.color || null;
+  if (logo) {
+    const data = typeof logo === "string" && /^data:image\/(?:png|jpeg|webp|svg\+xml);base64,((?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)$/.exec(logo.slice(0, LOGO_MAX * 2))?.[1];
+    if (!data) throw new AcdError("The logo must be a data:image address (png, jpeg, webp or svg+xml) in base64.");
+    if (Buffer.byteLength(data, "base64") > LOGO_MAX) throw new AcdError("The logo is too heavy: 300 KB at most.");
+  }
+  if (color && !(typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color))) throw new AcdError("The colour must be written #rrggbb.");
+  return { name, logo, color };
+}
 function ticks(low, high) {
-  const span = Math.max(high, 0) - Math.min(low, 0) || 1, raw = span / 4, unit = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 5, 10].map((k) => k * unit).find((s) => s >= raw);
-  const out = [];
-  for (let v = Math.floor(Math.min(low, 0) / step) * step; v < Math.max(high, 0) + step; v += step) out.push(v);
-  return out;
+  const span = Math.max(high, 0) - Math.min(low, 0) || 1, raw = span / 4, unit = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 5, 10].map((k) => k * unit).find((s) => s >= raw * 0.999);
+  const from = Math.floor(Math.min(low, 0) / step + 1e-9), to = Math.ceil(Math.max(high, 0) / step - 1e-9);
+  return Array.from({ length: Math.max(to, from + 1) - from + 1 }, (_, i) => (from + i) * step);
 }
-function columns(rows, key, title, signed) {
-  const W = 760, H = signed ? 250 : 230, left = 62, top = 22, bottom = signed ? 48 : 28, values = rows.map((r) => r[key]), axis = ticks(Math.min(...values), Math.max(...values)), low = axis[0], high = axis.at(-1);
-  const y = (v) => top + (H - top - bottom) * (1 - (v - low) / (high - low)), band = (W - left) / rows.length, w = Math.min(24, band * 0.6);
-  const best = values.indexOf(Math.max(...values)), worst = signed && Math.min(...values) < 0 ? values.indexOf(Math.min(...values)) : -1;
+function columns(rows, key, title) {
+  const values = rows.map((r) => r[key]), axis = ticks(Math.min(...values), Math.max(...values)), low = axis[0], high = axis.at(-1), n = rows.length;
+  const top = 22, plot = 148, floor = top + plot + (Math.min(...values) < 0 ? 16 : 0), years = new Set(rows.map((r) => r.month.slice(0, 4))).size > 1, H = floor + (years ? 38 : 22);
+  const y = (v) => Math.round((top + plot * (1 - (v - low) / (high - low))) * 10) / 10, at = (v) => `${Math.round(v * 1e3) / 1e3}%`, band = 100 / n, w = Math.min(band * 0.46, 3.5), show = scale(Math.max(...axis.map(Math.abs)));
+  const best = Math.max(...values) > 0 ? values.indexOf(Math.max(...values)) : -1, worst = Math.min(...values) < 0 ? values.indexOf(Math.min(...values)) : -1;
   const bars = rows.map((r, i) => {
-    const v = r[key], x = left + band * i + (band - w) / 2, a = y(0), b = y(v), up = v >= 0, h = Math.abs(a - b), k = Math.min(4, h, w / 2);
-    const d = up ? `M${x},${a}V${b + k}Q${x},${b} ${x + k},${b}H${x + w - k}Q${x + w},${b} ${x + w},${b + k}V${a}Z` : `M${x},${a}V${b - k}Q${x},${b} ${x + k},${b}H${x + w - k}Q${x + w},${b} ${x + w},${b - k}V${a}Z`;
-    const label = i === best || i === worst ? `<text class="v" x="${x + w / 2}" y="${up ? b - 6 : b + 15}" text-anchor="middle">${esc4(short(v))}</text>` : "";
-    return `<g class="hit" tabindex="0" data-tip="${esc4(euro(v))}" data-sub="${esc4(`${monthName(r.month)} ${r.month.slice(0, 4)}`)}"><rect x="${left + band * i}" y="${top}" width="${band}" height="${H - top - bottom}" fill="transparent"/>${h > 0.2 ? `<path d="${d}" fill="var(${up ? "--blue" : "--red"})"/>` : ""}${label}</g><text class="t" x="${x + w / 2}" y="${H - 8}" text-anchor="middle">${monthName(r.month)}</text>`;
+    const v = r[key], a = y(0), b = y(v), h = Math.round(Math.abs(a - b) * 10) / 10, middle = at(band * (i + 0.5)), when = monthYear(r.month);
+    const bar = h < 0.3 ? "" : `<svg x="${at(band * (i + 0.5) - w / 2)}" y="${Math.min(a, b)}" width="${at(w)}" height="${h}"><rect y="${v > 0 ? 0 : -8}" width="100%" height="${h + 8}" rx="${Math.min(3, h)}" class="${v > 0 ? "up" : "down"}"/></svg>`;
+    const [side, x] = n > 6 && i === 0 ? [" first", band / 2 - w / 2] : n > 6 && i === n - 1 ? [" last", 100 - band / 2 + w / 2] : ["", band * (i + 0.5)];
+    const label = i === best || i === worst ? `<text class="v${side}" x="${at(x)}" y="${v > 0 ? b - 7 : b + 15}">${esc4(show(v))}</text>` : "";
+    const month = `<text class="m${n > 14 ? " never" : ""}" x="${middle}" y="${floor + 17}">${SHORT[Number(r.month.slice(5)) - 1]}</text><text class="i${n > 14 ? " always" : ""}" x="${middle}" y="${floor + 17}">${SHORT[Number(r.month.slice(5)) - 1][0].toUpperCase()}</text>`;
+    const year = years && (r.month.endsWith("-01") || i === 0 && !r.month.endsWith("-12")) ? `<text x="${middle}" y="${floor + 33}">${r.month.slice(0, 4)}</text>` : "";
+    return `<g class="hit" tabindex="0" role="img" aria-label="${esc4(`${when} : ${euro(v)}`)}" data-tip="${esc4(euro(v))}" data-sub="${esc4(when)}"><rect x="${at(band * i)}" width="${at(band)}" height="${floor}" fill="transparent"/>${bar}${label}</g>${month}${year}`;
   }).join("");
-  const grid = axis.map((v) => `<line x1="${left}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="var(${v === 0 ? "--axis" : "--grid"})"/><text class="t" x="${left - 8}" y="${y(v) + 4}" text-anchor="end">${esc4(short(v))}</text>`).join("");
-  return `<figure><figcaption>${esc4(title)}</figcaption><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc4(title)}">${grid}${bars}</svg></figure>`;
+  const line = (v) => `<line x1="0" x2="100%" y1="${y(v)}" y2="${y(v)}" class="${v === 0 ? "zero" : "grid"}"/>`;
+  return `<figure><figcaption>${esc4(title)}</figcaption><div class="chart"><svg height="${H}" aria-hidden="true">${axis.map((v) => `<text x="100%" y="${y(v) + 4}">${esc4(show(v))}</text>`).join("")}</svg><svg height="${H}" role="group" aria-label="${esc4(`${title}, mois par mois`)}">${axis.filter((v) => v !== 0).map(line).join("")}${bars}${line(0)}</svg></div></figure>`;
 }
-var LINES = [["revenue", "Chiffre d\u2019affaires"], ["valueAdded", "Valeur ajout\xE9e"], ["payroll", "Charges de personnel"], ["ebitda", "Exc\xE9dent brut d\u2019exploitation"], ["operatingResult", "R\xE9sultat d\u2019exploitation"], ["financialResult", "R\xE9sultat financier"], ["assetDisposals", "Cessions d\u2019immobilisations"], ["exceptionalResult", "R\xE9sultat exceptionnel"], ["incomeTaxAndProfitSharing", "Imp\xF4t et participation"], ["netResult", "R\xE9sultat net"]];
-function renderReport(a, { clientName, firmName, message = [], points = [], questions = [], showCustomers = true, madeOn }) {
-  const s = a.incomeStatement, compared = Boolean(a.comparedWith);
-  const tile = (label, value, line) => `<div class="tile"><span>${esc4(label)}</span><strong>${esc4(euro(value))}</strong><small>${line && compared && line.percent !== null ? `${esc4(percent(line.percent))} sur un an` : "&nbsp;"}</small></div>`;
-  const list = (title, items) => items.length ? `<section><h2>${esc4(title)}</h2><ul>${items.map((i) => `<li>${esc4(i)}</li>`).join("")}</ul></section>` : "";
-  const top = a.customers.top.filter((c) => c.billed > 0), max = Math.max(1, ...top.map((c) => c.billed));
-  const rows = LINES.filter(([k]) => s[k].now || s[k].before || k === "netResult");
+var style = ({ accent, accentText, negative, foot }) => `/* Geist: copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font), SIL Open Font License 1.1, https://openfontlicense.org */
+@font-face{font-family:Geist;font-weight:100 900;src:url(data:font/woff2;base64,${GEIST}) format("woff2")}
+@page{size:A4;margin:15mm 17mm 18mm;@bottom-left{content:${cssText(foot)};font:8pt Geist,Arial,sans-serif;color:#5F6470;white-space:nowrap}@bottom-right{content:counter(page) " / " counter(pages);font:8pt Geist,Arial,sans-serif;color:#5F6470}}
+:root{--accent:${accent};--accent-text:${accentText};--negative:${negative};--ink:${INK};--soft:#5F6470;--line:#E3E4E6;--side:196px;--gap:44px;color-scheme:light}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:#fff;color:var(--ink);font:16px/1.55 Geist,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased;overflow-wrap:break-word}
+main{max-width:984px;margin:0 auto;padding:44px 32px 72px}
+h1,h2,p,ul,ol,figure,table{margin:0;padding:0}
+.firm{display:flex;align-items:center;justify-content:space-between;gap:12px 32px;min-height:48px}
+.firm img{display:block;height:48px;width:auto;max-width:240px;object-fit:contain;object-position:left center}
+.firm b{font-size:19px;line-height:1.25;font-weight:600;letter-spacing:-.015em;color:var(--accent-text);min-width:0;overflow-wrap:anywhere}
+.firm span{flex:none;font-size:14px;color:var(--soft)}
+.title{margin:72px 0 44px}
+h1{font-size:46px;line-height:1.08;font-weight:600;letter-spacing:-.035em;text-wrap:balance;overflow-wrap:anywhere}
+h1.long{font-size:32px;line-height:1.15;letter-spacing:-.028em}
+.title p{margin-top:14px;font-size:18px;line-height:1.5;color:var(--soft);text-wrap:pretty}
+.figures{display:grid;grid-template-columns:1fr 1.16fr 1fr 1fr;gap:0 28px;border-top:1px solid var(--ink);border-bottom:1px solid var(--line);padding:18px 0 22px}
+.figures dt{font-size:14px;color:var(--soft)}.figures dd{margin:0}.figures .n{margin-top:8px;font-size:29px;line-height:1.15;font-weight:600;letter-spacing:-.03em;white-space:nowrap}
+.figures.wide .n{font-size:23px}.figures .c{margin-top:8px;font-size:14px;line-height:1.45;color:var(--soft)}.figures .c b{display:block;font-weight:500;color:var(--ink)}
+section{display:grid;grid-template-columns:var(--side) minmax(0,1fr);gap:0 var(--gap);margin-top:60px}
+.figures+section{margin-top:44px}
+h2{font-size:19px;line-height:1.3;font-weight:600;letter-spacing:-.015em;text-wrap:balance}
+.side p{margin-top:8px;font-size:14px;line-height:1.5;color:var(--soft);text-wrap:pretty}
+.letter p{text-wrap:pretty;max-width:64ch;font-size:17px;line-height:1.6}.letter p+p{margin-top:12px}
+.list{list-style:none;counter-reset:q}.list li{text-wrap:pretty;padding:12px 0;border-top:1px solid var(--line);font-size:17px;line-height:1.5}.list li:first-child{border-top:0;padding-top:0}
+.ask li{counter-increment:q;position:relative;padding-left:34px}.ask li:before{content:counter(q);position:absolute;left:0;font-weight:600;color:var(--accent-text)}
+figure+figure{margin-top:28px}figcaption{font-size:15px;font-weight:500;margin-bottom:4px}
+.chart{display:grid;grid-template-columns:56px minmax(0,1fr);gap:0 10px}.chart>svg{display:block;width:100%;overflow:visible}
+svg text{font-size:12.5px;fill:var(--soft);text-anchor:middle;font-variant-numeric:tabular-nums}svg[aria-hidden] text{text-anchor:end}svg text.v{paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round;fill:var(--ink);font-weight:600;font-variant-numeric:normal}
+svg text.first{text-anchor:start}svg text.last{text-anchor:end}svg text.i,svg text.never{display:none}svg text.always{display:inline}.up{fill:var(--accent)}.down{fill:var(--negative)}.grid{stroke:#EAEBED}.zero{stroke:#A9ADB6}
+.hit{outline:none}.hit:hover>svg,.hit:focus-visible>svg{opacity:.72}
+table{width:100%;border-collapse:collapse;font-size:15px;line-height:1.4}figure+table{margin-top:32px}
+th,td{padding:10px 0 10px 20px;border-bottom:1px solid var(--line);text-align:right;vertical-align:baseline;font-weight:400;font-variant-numeric:tabular-nums;white-space:nowrap}
+th:first-child{padding-left:0;text-align:left;white-space:normal;overflow-wrap:anywhere}
+thead th{padding-top:0;border-bottom-color:var(--ink);font-size:14px;color:var(--soft);vertical-align:bottom}thead small{display:block;font-size:13px}
+tbody small{display:block;margin-top:1px;font-size:13.5px;font-weight:400;color:var(--soft)}
+.strong th,.strong td{font-weight:600}.total th,.total td{font-weight:600;border-top:1px solid var(--ink);border-bottom:0}.muted{color:var(--soft)}
+.months{font-size:14px}.months th,.months td{padding-top:6px;padding-bottom:6px}
+.plain tr:first-child>*{padding-top:0}.who th:first-child{width:38%}.who .b{width:32%;vertical-align:middle}.who i{display:block;height:12px;min-width:2px;border-radius:0 3px 3px 0;background:var(--accent)}
+footer{margin-top:64px;padding-top:16px;border-top:1px solid var(--line);font-size:13.5px;line-height:1.55;color:var(--soft)}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:#fff;border-radius:6px;padding:7px 11px;font-size:13px;line-height:1.35}#tip b{display:block;font-size:15px;font-weight:600}[hidden]{display:none!important}
+@media screen and (max-width:760px){
+main{padding:24px 20px 48px}.firm{min-height:40px}.firm img{height:40px;max-width:180px}.firm b{font-size:17px}.title{margin:44px 0 30px}h1{font-size:34px}h1.long{font-size:25px}.title p{font-size:16px;margin-top:10px}
+.figures,.figures.wide{display:block;padding:0}.figures>div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 14px;align-items:baseline;padding:13px 0}.figures>div+div{border-top:1px solid var(--line)}
+.figures dt{font-size:15px;line-height:1.35}.figures .n,.figures.wide .n{margin:0;font-size:21px}.figures .c{grid-column:1/-1;margin:0;font-size:14px}.figures .c b{display:inline}
+section{display:block;margin-top:48px}.figures+section{margin-top:36px}h2{font-size:21px}.side{margin-bottom:18px}.side p{margin-top:4px}.letter p,.list li{font-size:16px}
+.chart{grid-template-columns:48px minmax(0,1fr);gap:0 8px}svg text{font-size:12px}svg text.m{display:none}svg text.i{display:inline}
+.compare thead,.compare tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}.compare thead{display:block}.compare tr>*{border:0;padding:0 0 0 6px}.compare tr>:nth-child(2){padding-left:0;text-align:left}.compare tr>:first-child{grid-column:1/-1;padding:0 0 3px}.compare tbody tr{padding:11px 0;border-bottom:1px solid var(--line)}
+.compare thead tr{padding-bottom:9px;border-bottom:1px solid var(--ink)}.compare thead th:first-child{display:none}.compare tbody .total{border-top:1px solid var(--ink);border-bottom:0}.compare td{font-size:15px}
+.who tr{display:grid;grid-template-columns:minmax(0,1fr) auto 62px;padding:11px 0 13px;border-bottom:1px solid var(--line)}.who tr>*{padding:0 0 0 12px;border:0}.who tr>:first-child{width:auto;padding:0}.who .b{order:9;grid-column:1/-1;width:auto;padding:8px 0 0}.who thead tr{padding:0 0 9px;border-color:var(--ink)}.who thead .b{display:none}
+}
+@media print{
+:root{--side:37mm;--gap:6mm}body{font-size:10pt;line-height:1.5}main{max-width:none;padding:0}
+.firm{min-height:12mm}.firm img{height:12mm;max-width:60mm}.firm b{font-size:13pt}.firm span{font-size:9pt}
+.title{margin:17mm 0 11mm}h1{font-size:30pt}h1.long{font-size:20pt}.title p{margin-top:3mm;font-size:11.5pt}
+.figures{gap:0 5mm;padding:4mm 0 5mm}.figures dt{font-size:9pt}.figures .n{margin-top:1.5mm;font-size:17.5pt}.figures.wide .n{font-size:14pt}.figures .c{margin-top:1.5mm;font-size:8.5pt}
+section{margin-top:8.5mm}.figures+section{margin-top:10mm}h2{font-size:11.5pt}.side p{margin-top:1.5mm;font-size:8.5pt}.letter p,.list li{font-size:10.5pt}.list li{padding:2.4mm 0}.ask li{padding-left:7mm}
+figcaption{font-size:10pt}figure+figure{margin-top:6mm}figure+table{margin-top:7mm}svg text{font-size:8pt}.chart{grid-template-columns:13mm minmax(0,1fr);gap:0 2mm}
+table{font-size:9.5pt}th,td{padding:1.4mm 0 1.4mm 4mm}.who i{height:2.6mm}thead th{font-size:8.5pt}thead small,tbody small{font-size:8.5pt}.months{font-size:9pt}.months th,.months td{padding-top:1.15mm;padding-bottom:1.15mm}
+footer{margin-top:8mm;padding-top:3mm;font-size:8.5pt}
+figure,tr,li,.figures,.keep,.short,footer{break-inside:avoid}footer{break-before:avoid}p{orphans:3;widows:3}.page{break-before:page;margin-top:0}#tip{display:none}
+*{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+}`;
+var TIP = `const t=document.getElementById('tip');for(const g of document.querySelectorAll('.hit')){const s=()=>{t.children[0].textContent=g.dataset.tip;t.children[1].textContent=g.dataset.sub;t.hidden=false;const r=g.getBoundingClientRect();t.style.left=Math.max(8,Math.min(document.documentElement.clientWidth-t.offsetWidth-8,r.left+r.width/2-t.offsetWidth/2))+'px';t.style.top=Math.max(8,r.top-t.offsetHeight-4)+'px'};const h=()=>{t.hidden=true};g.addEventListener('pointerenter',s);g.addEventListener('pointerleave',h);g.addEventListener('focus',s);g.addEventListener('blur',h)}addEventListener('scroll',()=>{t.hidden=true},{passive:true})`;
+var LINES = [
+  ["revenue", "Chiffre d\u2019affaires", "", true],
+  ["valueAdded", "Valeur ajout\xE9e", "Apr\xE8s les achats et les services ext\xE9rieurs", true],
+  ["payroll", "Charges de personnel", "Salaires et cotisations"],
+  ["ebitda", "Exc\xE9dent brut d\u2019exploitation", "Apr\xE8s les salaires, les imp\xF4ts et les taxes", true],
+  ["operatingResult", "R\xE9sultat d\u2019exploitation", "Apr\xE8s les amortissements et les provisions", true],
+  ["financialResult", "R\xE9sultat financier", "Produits de placement moins int\xE9r\xEAts"],
+  ["assetDisposals", "Cessions d\u2019immobilisations", "Prix de vente moins valeur dans les comptes"],
+  ["exceptionalResult", "R\xE9sultat exceptionnel", ""],
+  ["incomeTaxAndProfitSharing", "Imp\xF4t et participation", ""],
+  ["netResult", "R\xE9sultat net", "", true]
+];
+function trend(line) {
+  const p = line.before && line.now * line.before > 0 && Math.abs(line.change / line.before) < 10 ? line.change / Math.abs(line.before) * 100 : null;
+  return `${p === null ? "" : `<b>${percent(p)} sur un an</b> `}${p === null ? "Contre" : "contre"} ${euro(line.before)}`;
+}
+function silence(months) {
+  const l = months.filter((m) => !m.revenue).map((m) => m.month);
+  if (!l.length || l.length === months.length) return "";
+  return `Aucun chiffre d\u2019affaires n\u2019est enregistr\xE9 ${l.length > 3 ? `sur ${l.length} des ${months.length} mois` : `en ${l.map(monthYear).join(", ").replace(/, ([^,]*)$/, " et $1")}`} : des \xE9critures peuvent manquer.`;
+}
+function renderReport(a, { clientName, firmName, firm, message, points, questions, showCustomers = true, madeOn }) {
+  const { name: by, logo, color } = readFirm(firm, firmName), s = a.incomeStatement, p = a.position, compared = Boolean(a.comparedWith), { from, to } = a.period;
+  const client = clean(clientName) || "Votre entreprise", letter = texts(message), keep = texts(points), ask = texts(questions);
+  const accent = readable(color ?? BLUE, 3), period2 = `Du ${longDate(from, from.slice(0, 4) !== to.slice(0, 4))} au ${longDate(to)}`;
+  const share = (k) => s.revenue.now > 0 ? `${percent(s[k].now / s.revenue.now * 100, false)} du chiffre d\u2019affaires` : "";
+  const figures = [["Chiffre d\u2019affaires", s.revenue.now, compared ? trend(s.revenue) : "Hors taxes"], ["Exc\xE9dent brut d\u2019exploitation", s.ebitda.now, compared ? trend(s.ebitda) : share("ebitda")], ["R\xE9sultat net", s.netResult.now, compared ? trend(s.netResult) : share("netResult")], ["Banque et caisse", p.cash, `Au ${longDate(to)}`]];
+  const wide = figures.some(([, v]) => euro(v).length > 12);
+  const fill = letter.reduce((t, l) => t + Math.ceil(l.length / 74) * 6 + 4, 0) + keep.reduce((t, l) => t + Math.ceil(l.length / 74) * 5.6 + 5, 0) + (letter.length && keep.length ? 8 : 0);
+  const section = (title, note, body, kind = "") => `<section${kind ? ` class="${kind}"` : ""}><div class="side"><h2>${esc4(title)}</h2>${note ? `<p>${esc4(note)}</p>` : ""}</div><div>${body}</div></section>`;
+  const items = (l, kind) => `<${kind === "ask" ? "ol" : "ul"} class="list ${kind}">${l.map((i) => `<li>${esc4(i)}</li>`).join("")}</${kind === "ask" ? "ol" : "ul"}>`;
+  const drawn = a.months.length > 2 ? [["revenue", "Chiffre d\u2019affaires hors taxes"], ["result", "R\xE9sultat"]].filter(([k]) => a.months.some((m) => Math.round(m[k]))) : [];
+  const totals = ["revenue", "result"].map((k) => a.months.reduce((t, m) => t + m[k], 0)), whole = Math.abs(totals[0] - s.revenue.now) < 1 && Math.abs(totals[1] - s.netResult.now) < 1;
+  const monthly = `<table class="months${a.months.length > 14 ? "" : " short"}"><thead><tr><th scope="col">Mois</th><th scope="col">Chiffre d\u2019affaires</th><th scope="col">R\xE9sultat</th></tr></thead><tbody>${a.months.map((m) => `<tr><th scope="row">${esc4(monthYear(m.month).replace(/^./, (c) => c.toUpperCase()))}</th><td>${euro(m.revenue)}</td><td>${euro(m.result)}</td></tr>`).join("")}${whole ? `<tr class="total"><th scope="row">Total</th><td>${euro(s.revenue.now)}</td><td>${euro(s.netResult.now)}</td></tr>` : ""}</tbody></table>`;
+  const lines = LINES.filter(([k]) => Math.round(s[k].now) || Math.round(s[k].before ?? 0) || k === "netResult" || k === "revenue");
+  const statement2 = `<table${compared ? ' class="compare"' : ""}><thead><tr><th scope="col"></th><th scope="col">${compared ? `Cette ann\xE9e<small>au ${slashes(to)}</small>` : "Montant"}</th>${compared ? `<th scope="col">Un an plus t\xF4t<small>au ${slashes(a.comparedWith.to)}</small></th><th scope="col">\xC9cart</th>` : ""}</tr></thead><tbody>${lines.map(([k, label, hint, strong]) => `<tr${k === "netResult" ? ' class="total"' : strong ? ' class="strong"' : ""}><th scope="row">${label}${hint ? `<small>${hint}</small>` : ""}</th><td>${euro(s[k].now)}</td>${compared ? `<td class="muted">${euro(s[k].before)}</td><td>${signed(s[k].change)}</td>` : ""}</tr>`).join("")}</tbody></table>`;
+  const top = showCustomers === false ? [] : a.customers.top.filter((c) => c.billed > 0), most = Math.max(...top.map((c) => c.billed));
+  const who = `<table class="who"><thead><tr><th scope="col">Client</th><th class="b"></th><th scope="col">Factur\xE9 TTC</th><th scope="col">Part</th></tr></thead><tbody>${top.map((c) => `<tr><th scope="row">${esc4(clean(c.name) || "Client sans nom")}</th><td class="b"><i style="width:${(c.billed / most * 100).toFixed(1)}%"></i></td><td>${euro(c.billed)}</td><td class="muted">${percent(c.share, false)}</td></tr>`).join("")}</tbody></table>`;
+  const cover = a.ratios?.monthsOfCostsCoveredByCash, row2 = (label, value, hint) => `<tr><th scope="row">${label}${hint ? `<small>${hint}</small>` : ""}</th><td>${euro(value)}</td></tr>`;
+  const position2 = `<table class="plain"><tbody>${row2("Banque et caisse", p.cash, p.cash < 0 ? "Solde n\xE9gatif : compte \xE0 d\xE9couvert" : cover >= 0.1 && cover <= 24 ? `De quoi couvrir environ ${cover.toLocaleString("fr-FR", { maximumFractionDigits: 1 })} mois de charges` : "")}${row2("Vos clients vous doivent", p.customersOwe)}${row2("Vous devez \xE0 vos fournisseurs", p.owedToSuppliers)}${p.bankLoans > 0 ? row2("Vous devez sur vos emprunts", p.bankLoans) : ""}</tbody></table>`;
   return `<!doctype html>
-<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc4(clientName)} : point d\u2019activit\xE9 au ${frDate(a.period.to)}</title>
+<html lang="fr"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc4(client)} : point d\u2019activit\xE9 au ${slashes(to)}</title>
 <style>
-:root{--blue:#257de0;--red:#ec4647;--ink:#191919;--soft:#5f6470;--grid:#e9ebef;--axis:#b9bec8;--line:#dfe2e8;--wash:#f5f7fa;color-scheme:light}
-*{box-sizing:border-box}body{margin:0;background:#fff;color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:820px;margin:0 auto;padding:48px 20px 64px}header{border-bottom:3px solid var(--ink);padding-bottom:18px;margin-bottom:28px}
-h1{font-size:32px;line-height:1.15;margin:4px 0 6px;text-wrap:balance}h2{font-size:19px;margin:0 0 12px}p{margin:0 0 12px;max-width:68ch}.soft,small,figcaption{color:var(--soft)}
-section{margin:36px 0 0}.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}.tile{background:var(--wash);border-radius:10px;padding:14px 16px;display:flex;flex-direction:column}
-.tile span{font-size:14px;color:var(--soft)}.tile strong{margin-top:auto;font-size:24px;font-variant-numeric:tabular-nums;white-space:nowrap}.tile small{font-size:13px}
-figure{margin:0 0 22px}figcaption{font-size:14px;margin-bottom:6px}svg{width:100%;height:auto;display:block}svg text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif}.t{fill:var(--soft)}.v{fill:var(--ink);font-weight:600}
-.hit{outline:none}.hit:hover path,.hit:focus path{opacity:.78}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:15px}th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-th:first-child,td:first-child{text-align:left;white-space:normal;padding-left:0}thead th{font-size:13px;color:var(--soft);font-weight:500}tr.total td{font-weight:700}
-.bar{display:grid;grid-template-columns:minmax(0,190px) minmax(0,1fr) 110px;gap:12px;align-items:center;margin:8px 0;font-size:15px}.bar i{display:block;height:16px;background:var(--blue);border-radius:0 4px 4px 0}.bar b{font-weight:500;text-align:right;font-variant-numeric:tabular-nums}
-ul{margin:0;padding-left:20px}li{margin:6px 0;max-width:68ch}details{margin-top:4px}summary{cursor:pointer;color:var(--soft);font-size:14px}footer{margin-top:44px;padding-top:14px;border-top:1px solid var(--line);font-size:13px;color:var(--soft)}
-#tip{position:fixed;pointer-events:none;background:#191919;color:#fff;border-radius:6px;padding:6px 10px;font-size:13px;line-height:1.35}#tip b{display:block;font-size:15px}[hidden]{display:none!important}
-@media print{main{padding:0;max-width:none}figure,.tile,tr,.bar,li{break-inside:avoid}h2,figcaption{break-after:avoid}section{margin-top:26px}details,#tip{display:none}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+${style({ accent, accentText: color ? readable(color, 4.5) : INK, negative: reddish(accent) ? GREY : RED, foot: `${cut(client, 60)} \xB7 Point d\u2019activit\xE9 au ${slashes(to)}` })}
 </style></head><body><main>
-<header>${firmName ? `<div class="soft">${esc4(firmName)}</div>` : ""}<h1>${esc4(clientName)}</h1><div class="soft">Point d\u2019activit\xE9 du ${frDate(a.period.from)} au ${frDate(a.period.to)}${compared ? `, compar\xE9 \xE0 la m\xEAme p\xE9riode de l\u2019exercice pr\xE9c\xE9dent` : ""}</div></header>
-${message.map((p) => `<p>${esc4(p)}</p>`).join("")}
-<section class="tiles">${tile("Chiffre d\u2019affaires", s.revenue.now, s.revenue)}${tile("Exc\xE9dent brut d\u2019exploitation", s.ebitda.now, s.ebitda)}${tile("R\xE9sultat net", s.netResult.now, s.netResult)}${tile("Banque et caisse", a.position.cash)}</section>
-${list("\xC0 retenir", points)}
-<section><h2>Mois par mois</h2>${columns(a.months, "revenue", "Chiffre d\u2019affaires hors taxes", false)}${columns(a.months, "result", "R\xE9sultat", true)}
-<details><summary>Voir les chiffres</summary><div class="scroll"><table><thead><tr><th>Mois</th><th>Chiffre d\u2019affaires</th><th>R\xE9sultat</th></tr></thead><tbody>${a.months.map((m) => `<tr><td>${monthName(m.month)} ${m.month.slice(0, 4)}</td><td>${euro(m.revenue)}</td><td>${euro(m.result)}</td></tr>`).join("")}</tbody></table></div></details></section>
-<section><h2>Du chiffre d\u2019affaires au r\xE9sultat</h2><div class="scroll"><table><thead><tr><th></th><th>Cette ann\xE9e</th>${compared ? "<th>Ann\xE9e pr\xE9c\xE9dente</th><th>\xC9cart</th>" : ""}</tr></thead><tbody>${rows.map(([k, name]) => `<tr${k === "netResult" ? ' class="total"' : ""}><td>${name}</td><td>${euro(s[k].now)}</td>${compared ? `<td>${euro(s[k].before)}</td><td>${euro(s[k].change)}</td>` : ""}</tr>`).join("")}</tbody></table></div></section>
-${showCustomers && top.length ? `<section><h2>Vos principaux clients</h2>${top.map((c) => `<div class="bar"><span>${esc4(c.name)}</span><i style="width:${Math.max(1, c.billed / max * 100).toFixed(1)}%"></i><b>${euro(c.billed)}</b></div>`).join("")}<small>Montants factur\xE9s toutes taxes comprises, clients suivis nomm\xE9ment.</small></section>` : ""}
-<section><h2>Ce que vous avez, ce que vous devez</h2><div class="scroll"><table><tbody><tr><td>Banque et caisse</td><td>${euro(a.position.cash)}</td></tr><tr><td>Vos clients vous doivent</td><td>${euro(a.position.customersOwe)}</td></tr><tr><td>Vous devez \xE0 vos fournisseurs</td><td>${euro(a.position.owedToSuppliers)}</td></tr></tbody></table></div></section>
-${list("Questions pour notre rendez-vous", questions)}
-<footer>Chiffres tir\xE9s de la comptabilit\xE9 au ${frDate(a.period.to)}, \xE9tablis le ${frDate(madeOn)}. Situation provisoire, sans valeur de comptes annuels.</footer>
+<div class="firm">${logo ? `<img src="${logo}" alt="${esc4(by || "Logo du cabinet")}">` : by ? `<b>${esc4(by)}</b>` : ""}<span>Point d\u2019activit\xE9</span></div>
+<div class="title"><h1${[...client].length > 38 ? ' class="long"' : ""}>${esc4(client)}</h1><p>${period2}${compared ? ", compar\xE9 \xE0 la m\xEAme p\xE9riode un an plus t\xF4t" : ""}. Situation provisoire.</p></div>
+<dl class="figures${wide ? " wide" : ""}">${figures.map(([label, value, note]) => `<div><dt>${label}</dt><dd class="n">${euro(value)}</dd><dd class="c">${note}</dd></div>`).join("")}</dl>
+${letter.length ? section(by ? "Le mot de votre cabinet" : "En bref", "", letter.map((t) => `<p>${esc4(t)}</p>`).join(""), "letter") : ""}
+${keep.length ? section("\xC0 retenir", "", items(keep, "points")) : ""}
+${a.months.length > 1 ? section("Mois par mois", silence(a.months), drawn.map(([k, title]) => columns(a.months, k, title)).join("") + monthly, drawn.length && fill > 40 && fill < 145 ? "page" : "") : ""}
+${section("Du chiffre d\u2019affaires au r\xE9sultat", "Ce qui reste \xE0 chaque \xE9tape, une fois les charges retir\xE9es.", statement2, "keep")}
+${top.length ? section("Vos principaux clients", "Montants factur\xE9s toutes taxes comprises. La part est calcul\xE9e sur les clients suivis nomm\xE9ment.", who, "keep") : ""}
+${section("Ce que vous avez, ce que vous devez", `Au ${longDate(to)}. Les dettes fiscales et sociales n\u2019y figurent pas.`, position2, "keep")}
+${ask.length ? section("Questions pour notre rendez-vous", "", items(ask, "ask"), "keep") : ""}
+<footer>${by ? `\xC9tabli par ${esc4(by)} le ${slashes(madeOn)}` : `\xC9tabli le ${slashes(madeOn)}`}, \xE0 partir de la comptabilit\xE9 arr\xEAt\xE9e au ${slashes(to)}. Situation provisoire, sans valeur de comptes annuels.</footer>
 </main><div id="tip" hidden><b></b><span></span></div>
-<script>const t=document.getElementById('tip');for(const g of document.querySelectorAll('.hit')){const s=()=>{t.children[0].textContent=g.dataset.tip;t.children[1].textContent=g.dataset.sub;t.hidden=false;const r=g.getBoundingClientRect();t.style.left=Math.max(8,Math.min(innerWidth-t.offsetWidth-8,r.left+r.width/2-t.offsetWidth/2))+'px';t.style.top=Math.max(8,r.top-t.offsetHeight-4)+'px'};const h=()=>{t.hidden=true};g.addEventListener('pointerenter',s);g.addEventListener('pointerleave',h);g.addEventListener('focus',s);g.addEventListener('blur',h)}</script>
+<script>${TIP}</script>
 </body></html>
 `;
 }
@@ -70093,7 +70472,7 @@ async function writeOperation(acd, { operation, dossier: dossier2, params, query
 }
 
 // server/index.js
-var VERSION = "0.3.1";
+var VERSION = "0.3.2";
 var MAX_ANSWER = 6e4;
 var compact = (key, value) => value === null || value === "" || (key === "debit" || key === "credit") && value === 0 || Array.isArray(value) && !value.length && key === "due" ? void 0 : value;
 var table = (list, columns2) => ({ columns: columns2, rows: list.map((x) => columns2.map((c) => x[c] ?? "")) });
@@ -70127,9 +70506,13 @@ function createServer2(acd) {
   const tool = (name, title, description, inputSchema, run, { writes = false, anyFile = false } = {}) => writes && acd.readOnly ? null : server.registerTool(name, { title, description, inputSchema, annotations: { readOnlyHint: !writes, destructiveHint: writes, idempotentHint: !writes, openWorldHint: true } }, async (args) => {
     try {
       if (!acd.singleFile && !anyFile && !args.dossier) throw new AcdError("Which client file? Give its code, or look it up with list_client_files.");
-      const text2 = JSON.stringify(await run(args), compact) ?? "null";
-      return { content: [{ type: "text", text: text2.length > MAX_ANSWER ? `${text2.slice(0, MAX_ANSWER)}
-[Cut: ${text2.length} characters in all. Narrow the request.]` : text2 }] };
+      if (acd.singleFile && args.dossier) {
+        const own2 = acd.memo.dossier ??= String((await acd.call("GET /v1/sessions/dossier"))?.Code ?? "");
+        if (own2 && own2.toUpperCase() !== args.dossier.trim().toUpperCase()) throw new AcdError(`This access opens one client file only: ${own2}. Leave "dossier" empty, or connect with an API user to open the others.`);
+      }
+      const text3 = JSON.stringify(await run(args), compact) ?? "null";
+      return { content: [{ type: "text", text: (text3.length > MAX_ANSWER ? `${text3.slice(0, MAX_ANSWER)}
+[Cut: ${text3.length} characters in all. Narrow the request.]` : text3).replace(new RegExp("\\p{Cf}", "gu"), "") }] };
     } catch (e) {
       return { isError: true, content: [{ type: "text", text: e instanceof AcdError ? e.message : "Unexpected answer from ACD." }] };
     }
@@ -70159,8 +70542,8 @@ function createServer2(acd) {
     include_ids: external_exports.boolean().optional(),
     limit: external_exports.number().int().min(1).max(300).optional().describe("100 by default")
   }, async (x) => {
-    const periods = split(await fiscalYears(acd, x.dossier), x.from, x.to), text2 = x.contains?.toLowerCase(), limit = x.limit ?? 100;
-    const list = (await ledgerLines(acd, x.dossier, { ledger: x.ledger, prefix: x.account, periods, ids: x.include_ids })).filter((l) => (!text2 || `${l.label} ${l.piece}`.toLowerCase().includes(text2)) && !(x.unlettered_only && l.lettering)).sort((p, q) => q.date.localeCompare(p.date));
+    const periods = split(await fiscalYears(acd, x.dossier), x.from, x.to), text3 = x.contains?.toLowerCase(), limit = x.limit ?? 100;
+    const list = (await ledgerLines(acd, x.dossier, { ledger: x.ledger, prefix: x.account, periods, ids: x.include_ids })).filter((l) => (!text3 || `${l.label} ${l.piece}`.toLowerCase().includes(text3)) && !(x.unlettered_only && l.lettering)).sort((p, q) => q.date.localeCompare(p.date));
     const total = (f) => round(list.reduce((t, l) => t + l[f], 0));
     return { periods, count: list.length, totalDebit: total("debit"), totalCredit: total("credit"), ...table(list.slice(0, limit), [...x.include_ids ? ["lineId"] : [], "date", "account", "journal", "piece", "label", "debit", "credit", "lettering"]), ...list.length > limit ? { note: `${limit} lines shown out of ${list.length}. Totals cover them all.` } : {} };
   });
@@ -70171,19 +70554,19 @@ function createServer2(acd) {
   tool("analyse_client", "Full financial analysis", "START HERE for any question about how a company is doing. One call: income statement down to EBITDA and net result compared with the same months last year, month by month, cash, receivables, debts, ratios, main customers and the expenses that moved, with the entries behind them.", { dossier, date: date5.optional().describe("A day of the fiscal year to study. Default: the current one, up to the last month booked") }, (x) => analyse(acd, x.dossier, x));
   tool("review_file", "Accountant\u2019s review of a file", "START HERE to look for errors, risks or anomalies. Runs the checks an accountant makes before closing: suspense accounts, negative cash box, overdrawn shareholder account, duplicates, missing months, old debts, possible fixed assets, unusual amounts, VAT. Ranked, with evidence and what to check.", { dossier, date: date5.optional() }, (x) => review(acd, x.dossier, x));
   tool("scan_portfolio", "Scan all client files", "Which clients need a call? Goes through the client files and flags negative cash, losses, falling revenue, suspense accounts and late bookkeeping. A page at a time.", { search: external_exports.string().max(100).optional(), offset: external_exports.number().int().min(0).optional(), count: external_exports.number().int().min(1).max(20).optional().describe("10 by default") }, (x) => scan(acd, x), { anyFile: true });
-  const text = (n) => external_exports.string().min(1).max(n);
+  const text2 = (n) => external_exports.string().min(1).max(n);
   tool("create_client_report", "Create a client report", "Saves a polished report in French (HTML, ready to print or send) with key figures, monthly charts, income statement and main customers. The figures are computed here; you write only the text. Run analyse_client first, and write for a business owner: short, plain, no jargon.", {
     dossier,
     date: date5.optional(),
-    client_name: text(100).optional(),
-    firm_name: text(100).optional(),
-    message: external_exports.array(text(600)).max(4).optional().describe("Opening paragraphs, in French"),
-    points: external_exports.array(text(300)).max(6).optional().describe("What to remember, in French. Only what the figures show"),
-    questions: external_exports.array(text(300)).max(6).optional().describe("Questions for the meeting, in French"),
+    client_name: text2(100).optional(),
+    firm_name: text2(100).optional().describe("Leave empty when the server already knows the firm"),
+    message: external_exports.array(text2(600)).max(4).optional().describe("Opening paragraphs, in French"),
+    points: external_exports.array(text2(300)).max(6).optional().describe("What to remember, in French. Only what the figures show"),
+    questions: external_exports.array(text2(300)).max(6).optional().describe("Questions for the meeting, in French"),
     show_customers: external_exports.boolean().optional()
   }, async (x) => {
     const result = await analyse(acd, x.dossier, x), name = x.client_name ?? (acd.singleFile ? (await clientFiles(acd)).files[0].name : (await clientFiles(acd, x.dossier)).files.find((f) => f.code === x.dossier)?.name) ?? x.dossier;
-    const html = renderReport(result, { clientName: name, firmName: x.firm_name, message: x.message, points: x.points, questions: x.questions, showCustomers: x.show_customers, madeOn: today() });
+    const html = renderReport(result, { clientName: name, firmName: x.firm_name, firm: acd.firm, message: x.message, points: x.points, questions: x.questions, showCustomers: x.show_customers, madeOn: today() });
     return { ...await keep(`Point d\u2019activit\xE9 ${name} ${result.period.to}.html`, html), period: result.period, notes: result.notes, next: "Tell the user where the file is, and to read it before sending it." };
   });
   tool("export_fec", "Export the FEC", "Saves the FEC (the file French tax audits ask for) in the exchange folder.", { dossier, from: date5.optional(), to: date5.optional() }, async (x) => {
@@ -70222,7 +70605,7 @@ function createServer2(acd) {
   }, { anyFile: true });
   const target = { dossier, operation: external_exports.string().max(200).describe('Exactly as search_operations gives it, for example "GET /v1/compta/journal"'), params: free.describe("Values for the {\u2026} parts of the path"), query: free, body: external_exports.any().optional() };
   tool("read_operation", "Read through the ACD API", "Runs any reading operation found with search_operations. Name the fields you need: answers are long otherwise.", { ...target, fields: external_exports.array(external_exports.string().max(60)).max(40).optional().describe("Fields to keep in a list"), limit: external_exports.number().int().min(1).max(500).optional().describe("100 by default") }, async (x) => {
-    if (CATALOG[x.operation]?.write) throw new AcdError("This operation writes: use write_operation.");
+    if (CATALOG[x.operation]?.write) throw new AcdError(acd.readOnly ? "This operation writes, and this access only reads." : "This operation writes: use write_operation.");
     return trim(await acd.call(x.operation, x), x.fields, x.limit ?? 100);
   }, { anyFile: true });
   tool("write_operation", "Write through the ACD API", "Runs any writing operation found with search_operations: journal, contact, document, engagement\u2026 Preview first, then the confirmation code. For entries, lettering and accounts use the dedicated tools, which check more.", { ...target, file: external_exports.string().max(200).optional().describe("Name of a file of the exchange folder, to upload a document"), confirmation }, async (x) => {
@@ -70244,8 +70627,8 @@ function createServer2(acd) {
     form();
     return writeOperation(acd, { ...x, form, file: { name: x.file, sha256: createHash5("sha256").update(bytes).digest("hex") } });
   }, { writes: true, anyFile: true });
-  const ask = (name, title, text2) => server.registerPrompt(name, { title, argsSchema: { client_file: external_exports.string().optional().describe("Name or code of the client file") } }, (x) => ({ messages: [{ role: "user", content: { type: "text", text: `${x.client_file ? `Client file: ${x.client_file}.
-` : ""}${text2}
+  const ask = (name, title, text3) => server.registerPrompt(name, { title, argsSchema: { client_file: external_exports.string().optional().describe("Name or code of the client file") } }, (x) => ({ messages: [{ role: "user", content: { type: "text", text: `${x.client_file ? `Client file: ${x.client_file}.
+` : ""}${text3}
 Answer in the language I use with you, French by default.` } }] }));
   ask("review-file", "Review a file before closing", "Review this client file before closing. Present the anomalies from most to least serious, each with its account, amount, evidence and what I should check. End with the list of documents to ask the client for.");
   ask("prepare-meeting", "Prepare a client meeting", "Prepare my meeting with this client. Analyse the file, then give me three figures to show, the two changes that matter with their cause, and three questions to ask. Then create the report to hand over.");
@@ -70269,9 +70652,9 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
       const config2 = readHostedConfig();
       listen(config2, createHttpApp(config2, { access: hostedAccess(config2), createServer: createServer2 }), "several firms, read only");
     } else if (process.argv.includes("--http")) {
-      const config2 = readHttpConfig(), acd = createClient(readConfig());
+      const config2 = readHttpConfig(), acd = { ...createClient(readConfig()), firm: readBrand() };
       listen(config2, createHttpApp(config2, { acd, createServer: createServer2 }), `writing ${acd.canWrite ? "ON" : "off"}`);
-    } else await createServer2(createClient(readConfig())).connect(new StdioServerTransport());
+    } else await createServer2({ ...createClient(readConfig()), firm: readBrand() }).connect(new StdioServerTransport());
   } catch (e) {
     console.error(`mcp-acd: ${e.message}`);
     process.exit(1);

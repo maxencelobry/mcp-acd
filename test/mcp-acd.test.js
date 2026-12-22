@@ -6,9 +6,11 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { day, openItems, possibleDuplicates, split } from '../server/accounting.js';
+import { clientFiles, day, ledgerLines, openItems, possibleDuplicates, split, vatReturns } from '../server/accounting.js';
+import { review, scan } from '../server/analysis.js';
 import { CATALOG, createClient, readConfig } from '../server/acd.js';
 import { createServer } from '../server/index.js';
+import './report.test.js';
 
 const reply = (status, data) => new Response(status === 204 ? null : JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
 const YEARS = [{ DateDebut: '01/01/2025', DateFin: '31/12/2025', Courant: 0 }, { DateDebut: '2026-01-01', DateFin: '2026-12-31', Courant: 1 }];
@@ -259,4 +261,61 @@ test('answers are compact: tables, chosen fields, no empty values', async () => 
   const many = await start({ answers: { '/v1/compta/devise': () => reply(200, Array.from({ length: 150 }, (_, i) => ({ Code: i, Vide: null }))) } });
   const list = (await many.call('read_operation', { operation: 'GET /v1/compta/devise' })).data;
   assert.deepEqual([list.count, list.list.length, 'Vide' in list.list[0]], [150, 100, false]);
+});
+
+test('a client file opened late by ACD is never read in place of another', async () => {
+  const real = AbortSignal.timeout.bind(AbortSignal), at = {};
+  AbortSignal.timeout = () => real(150);
+  try {
+    let sessions = 0, opened = 0;
+    const wait = ms => new Promise(r => setTimeout(r, ms)), ok = d => new Response(JSON.stringify(d), { headers: { 'content-type': 'application/json' } });
+    const acd = createClient(readConfig({ ACD_URL: 'https://a.test/c', ACD_USER: 'u', ACD_PASSWORD: 'p' }), { sleep: () => wait(5), fetch: (u, o) => new Promise((yes, no) => {
+      o.signal.addEventListener('abort', () => no(o.signal.reason));
+      (async () => {
+        if (/authent/.test(u)) return ok({ UUID: `u${++sessions}` });
+        if (/sessions/.test(u)) { const d = JSON.parse(o.body); if (d === 'A') await wait(++opened === 1 ? 200 : 400); at[o.headers.UUID] = d; return ok({}); }
+        await wait(90);
+        return ok([{ of: at[o.headers.UUID] }]);
+      })().then(yes);
+    }) });
+    const asked = d => acd.call('GET /v1/compta/journal', { dossier: d });
+    const [first, ...others] = await Promise.allSettled([asked('A'), asked('B'), asked('B')]);
+    assert.match(first.reason.message, /does not answer/);
+    assert.deepEqual(others.map(x => x.value), [[{ of: 'B' }], [{ of: 'B' }]]);
+  } finally { AbortSignal.timeout = real; }
+});
+
+test('a key answers for its own client file only', async () => {
+  const { call } = await start({ answers: { '/v1/sessions/dossier': () => reply(200, { Code: 'MINE', Nom: 'X' }) } });
+  assert.match(JSON.stringify(await call('ledger', { dossier: 'SOMEONE-ELSE', account: '512', from: '2026-01-01', to: '2026-01-31' })), /one client file only/);
+});
+
+test('engagements belong to one client file, and a lone VAT return counts', async () => {
+  const c = createClient(readConfig({ ACD_URL: 'https://acd.test/cnx1', ACD_USER: 'u', ACD_PASSWORD: 'p' }), { fetch: async () => { throw new Error('nothing should leave'); } });
+  assert.throws(() => c.mustName('GET /v1/missions'), /Which client file/);
+  const years = [{ DateDebut: '2026-01-01', DateFin: '2026-12-31', Courant: 1 }], vat = { Annee: 2026, Mois: 3, APayer: 120 };
+  for (const answer of [vat, [vat]]) assert.equal((await vatReturns({ call: async op => (/exercices/.test(op) ? years : answer) }, 'D', {})).returns[0].month, '2026-03');
+});
+
+test('a ledger too large for one answer is read month by month, to the same lines', async () => {
+  const all = Array.from({ length: 24 }, (_, i) => ({ Cpt: '60700000', DteEcr: `2026-${String(1 + (i >> 1)).padStart(2, '0')}-${i % 2 ? '28' : '01'}`, DebE: i })), asked = [];
+  const acd = { call: async (_op, { body }) => { const [from, to] = [body.DateDebut, body.DateFin].map(d => d.slice(0, 10)), l = all.filter(x => x.DteEcr >= from && x.DteEcr <= to); asked.push([from, body.RecupererANouveau]); if (l.length > 2) throw Object.assign(new Error('large'), { tooLarge: true }); return l; } };
+  assert.equal((await ledgerLines(acd, 'D', { periods: [{ from: '2026-01-01', to: '2026-12-31' }] })).length, 24);
+  assert.deepEqual([asked.length, asked.filter(a => a[1]).map(a => a[0])], [13, ['2026-01-01', '2026-01-01']], 'opening balances once only');
+  await assert.rejects(ledgerLines({ call: async () => { throw Object.assign(new Error('large'), { tooLarge: true }); } }, 'D', { periods: [{ from: '2026-01-01', to: '2026-01-31' }] }), /large/);
+});
+
+test('a scan short of time gives a shorter page, and says where to go on', async () => {
+  const acd = { timeLeft: () => 100, call: async op => (/dossiers/.test(op) ? { Resultats: [1, 2, 3].map(i => ({ Code: `D${i}`, Nom: 'X' })), Pagination: { Total: 3 } } : /exercices/.test(op) ? [{ DateDebut: '2026-01-01', DateFin: '2026-12-31', Courant: 1 }] : []) };
+  const first = await scan(acd, {});
+  assert.deepEqual([first.rows.length, first.nextOffset, first.scanned], [1, 1, '1 to 1 of 3'.slice(0, 6)]);
+  assert.equal((await scan(acd, { offset: 2 })).nextOffset, undefined);
+});
+
+test('large or hostile books cost seconds to nobody', async () => {
+  const odd = Array.from({ length: 48_000 }, (_, i) => ({ Cpt: i % 2 ? '61300000' : `53${i % 4000}`, DteEcr: `${1900 + (i % 127)}-0${1 + (i % 9)}-10`, DebE: 1 })), began = Date.now();
+  await review({ call: async op => (/exercices/.test(op) ? [{ DateDebut: '1900-01-01', DateFin: '2026-12-31', Courant: 1 }] : /grandlivre.generaux/.test(op) ? odd : /balance.generaux/.test(op) ? Array.from({ length: 4000 }, (_, i) => ({ Code: `53${i}`, Deb: 1 })) : []) }, 'D');
+  const name = '\u0301\u0327'.repeat(100_000);
+  await clientFiles({ call: async () => ({ Resultats: [{ Code: 'D', Nom: name }], Pagination: { Total: 1 } }) }, 'x');
+  assert.ok(Date.now() - began < 5000, `${Date.now() - began} ms`);
 });

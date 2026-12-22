@@ -3,12 +3,21 @@
 import { clientFiles, comparePeriods, day, defaultYear, fiscalYears, chain, groupBy, inClass, ledgerLines, openInvoices, possibleDuplicates, round, sum, today, trialBalance, vatReturns } from './accounting.js';
 import { AcdError } from './acd.js';
 
+// What accounting.js reads of an entry line and of a balance. ACD sends twice as much, and an analysis keeps every
+// answer until it ends.
+const lighten = (operation, data) => {
+  if (!Array.isArray(data)) return data;
+  if (/ \/v2\/compta\/grandlivre\//.test(operation)) return data.filter(l => l?.Cpt).map(l => ({ LigneEcritureId: l.LigneEcritureId, Cpt: l.Cpt, LibCpt: l.LibCpt, DteEcr: l.DteEcr, Jnl: l.Jnl, Piece: l.Piece, LibEcr: l.LibEcr, DebE: l.DebE ?? l.DebOrg, CreE: l.CreE ?? l.CreOrg, LetN: l.LetN, Echeances: l.Echeances?.slice(0, 60).map(e => ({ Date: e?.Date })) }));
+  if (/ \/v1\/compta\/balance\//.test(operation)) return data.filter(a => a?.Code).map(a => ({ Code: a.Code, Lib: a.Lib, Deb: a.Deb, Cre: a.Cre }));
+  return data;
+};
+
 /** The same client, answering a reading it already made from memory: one analysis asks for the same ledgers many times. */
 export function remember(acd) {
   const seen = new Map();
   return { ...acd, call: (operation, options = {}) => {
     const key = JSON.stringify([operation, options]);
-    if (!seen.has(key)) seen.set(key, acd.call(operation, options));
+    if (!seen.has(key)) seen.set(key, acd.call(operation, options).then(data => lighten(operation, data)));
     return seen.get(key);
   } };
 }
@@ -84,7 +93,7 @@ export async function analyse(source, dossier, { date } = {}) {
     const all = [...by.values()].sort((a, b) => b.total - a.total), total = all.reduce((t, c) => t + c.total, 0);
     return { invoicedToNamedCustomers: round(total), top: all.slice(0, 5).map(c => ({ name: c.name, billed: round(c.total), share: round((c.total / total) * 100) })) };
   };
-  const moves = comparable ? await comparePeriods(acd, dossier, { prefix: '6', before: { from: past.start, to: pastTo }, after: { from: year.start, to }, top: 5 }) : null;
+  const moves = comparable ? await comparePeriods(acd, dossier, { prefix: '6', before: { from: past.start, to: pastTo }, after: { from: year.start, to }, top: 5, known: lines }) : null;
 
   const silent = current.revenue > 0 ? months.filter(m => !m.revenue).map(m => m.month) : [];
   const notes = [to < year.end && `Books are kept up to ${to}; the year ends on ${year.end}.`, silent.length && `No revenue is booked in ${silent.join(', ')}: missing entries or a real stop? Say so before comparing with last year.`].filter(Boolean);
@@ -125,10 +134,12 @@ export async function review(source, dossier, { date } = {}) {
     if (l.length) add(l.some(a => Math.abs(a.balance) > 1000) ? 'high' : 'medium', 'Suspense accounts not cleared', l.reduce((t, a) => t + Math.abs(a.balance), 0), `${l.length} suspense or internal transfer account(s) still hold a balance.`, list(l), 'Find the document behind each line and move it to its real account.');
   });
   await check('cash in hand', () => {
+    const moves = groupBy(lines.filter(l => l.account.startsWith('53')), l => l.account);
     for (const a of general.filter(x => x.account.startsWith('53'))) {
-      let running = round(a.balance - sum(lines.filter(l => l.account === a.account), l => l.debit - l.credit)), low = running, when = year.start;
+      const own = moves.get(a.account) ?? [];
+      let running = round(a.balance - sum(own, l => l.debit - l.credit)), low = running, when = year.start;
       const days = new Map();
-      for (const l of lines.filter(x => x.account === a.account)) days.set(l.date, (days.get(l.date) ?? 0) + l.debit - l.credit);
+      for (const l of own) days.set(l.date, (days.get(l.date) ?? 0) + l.debit - l.credit);
       for (const [d, v] of [...days].sort()) { running = round(running + v); if (running < low) { low = running; when = d; } }
       if (low < -0.01) add('high', 'Cash box below zero', low, `${a.account} ${a.name} goes down to -${euros(low)} on ${when}. A cash box cannot be negative.`, [{ account: a.account, lowest: low, on: when, balance: a.balance }], 'Missing takings, or an expense paid another way. A tax auditor looks at this first.');
     }
@@ -162,8 +173,10 @@ export async function review(source, dossier, { date } = {}) {
     if (months.length >= 6) for (const prefix of ['6061', '613', '616', '6226', '626', '627', '641', '645', '70']) {
       const by = groupBy(lines.filter(x => x.account.startsWith(prefix)), l => l.account);
       for (const [account, ls] of by) {
-        const present = new Set(ls.map(l => l.date.slice(0, 7))), missing = months.filter(m => !present.has(m));
-        if (missing.length && missing.length <= Math.max(1, Math.floor(months.length / 5))) gaps.push({ account, name: ls[0].accountName, missing, usualMonth: round(median([...present].map(m => Math.abs(sum(ls.filter(l => l.date.startsWith(m)), l => l.debit - l.credit))))) });
+        const present = new Map();
+        for (const l of ls) { const m = l.date.slice(0, 7); present.set(m, (present.get(m) ?? 0) + l.debit - l.credit); }
+        const missing = months.filter(m => !present.has(m));
+        if (missing.length && missing.length <= Math.max(1, Math.floor(months.length / 5))) gaps.push({ account, name: ls[0].accountName, missing, usualMonth: round(median([...present.values()].map(v => Math.abs(round(v))))) });
       }
     }
     if (gaps.length) add('medium', 'A month is missing', gaps.reduce((t, g) => t + g.usualMonth * g.missing.length, 0), `${gaps.length} account(s) used nearly every month skip one or two.`, gaps.sort((a, b) => b.usualMonth - a.usualMonth).slice(0, EVIDENCE), 'Ask the client for the missing invoice, or book an accrual.');
@@ -178,7 +191,7 @@ export async function review(source, dossier, { date } = {}) {
     for (const ls of by.values()) if (ls.length >= 8) { const m = median(ls.map(l => l.debit)); for (const l of ls) if (l.debit > 1000 && l.debit > 8 * m) odd.push({ ...show(l), usual: round(m) }); }
     if (odd.length) add('low', 'Amounts far above the usual', sum(odd, x => x.debit), `${odd.length} line(s) more than 8 times the usual amount of their account.`, odd.sort((a, b) => b.debit - a.debit).slice(0, EVIDENCE), 'Typing error, yearly invoice, or an exceptional purchase to explain.');
   });
-  await check('entries dated in the future', () => { const l = allLines.filter(x => x.date > today()); if (l.length) add('low', 'Entries dated in the future', sum(l, x => x.debit), `${l.length} line(s) after today.`, l.slice(0, 5).map(show), 'Booked ahead on purpose, or a wrong date.'); });
+  await check('entries dated in the future', () => { const now = today(), l = allLines.filter(x => x.date > now); if (l.length) add('low', 'Entries dated in the future', sum(l, x => x.debit), `${l.length} line(s) after today.`, l.slice(0, 5).map(show), 'Booked ahead on purpose, or a wrong date.'); });
   await check('VAT returns', async () => { const v = (await vatReturns(acd, dossier, { from: year.start, to })).returns.filter(r => !r.sent || !r.booked); if (v.length) add('high', 'VAT returns not sent or not booked', sum(v, r => r.toPay), `${v.length} return(s) are not marked as sent, or not booked.`, v.slice(0, 12), 'Check the filing receipt on impots.gouv.fr or with the filing portal.'); });
 
   findings.sort((a, b) => RANK[a.severity] - RANK[b.severity] || Math.abs(b.amount) - Math.abs(a.amount));
@@ -191,7 +204,11 @@ export async function review(source, dossier, { date } = {}) {
 /** A quick look at many client files, to see which ones need a call. Needs an API user; a page at a time. */
 export async function scan(source, { search, offset = 0, count = 10 }) {
   const all = await clientFiles(source, search, 100_000), rows = [];
+  let longest = 0;
   for (const f of all.files.slice(offset, offset + count)) {
+    // The shared server gives each question a limited time: better a shorter page than files left unread.
+    if (rows.length && source.timeLeft?.() < 2 * longest + 5000) break;
+    const began = Date.now();
     try {
       const acd = remember(source), code = source.singleFile ? undefined : f.code, years = await fiscalYears(acd, code), now = today(), year = defaultYear(years, now);
       const to = year.end < now ? year.end : now, b = await trialBalance(acd, code, { period: { from: year.start, to } }), s = statement(b), pastTo = yearBefore(to), past = years.find(y => pastTo >= y.start && pastTo <= y.end);
@@ -203,8 +220,9 @@ export async function scan(source, { search, offset = 0, count = 10 }) {
       const signals = [cash < 0 && 'negative cash', s.netResult < 0 && 'loss', drop !== null && drop <= -20 && 'revenue down 20% or more', suspense > 1000 && 'suspense accounts', inClass(position_, '455').some(a => a.balance > 1) && 'shareholder account overdrawn'].filter(Boolean);
       rows.push({ code: f.code, name: f.name, period: { from: year.start, to }, lastMonthBooked: last, revenue: s.revenue, revenueChangePercent: drop, netResult: s.netResult, cash, suspense, signals });
     } catch (e) { if (!(e instanceof AcdError)) throw e; rows.push({ code: f.code, name: f.name, unread: e.message }); }
+    longest = Math.max(longest, Date.now() - began);
   }
+  const next = offset + (rows.length || count);
   rows.sort((a, b) => (b.signals?.length ?? -1) - (a.signals?.length ?? -1));
-  const next = offset + count;
   return { files: all.total, scanned: `${Math.min(offset + 1, all.total)} to ${Math.min(next, all.total)}`, ...(next < all.total ? { nextOffset: next } : {}), rows, howToRead: 'Most signals first. When lastMonthBooked is old, a drop in revenue may only mean late bookkeeping. Continue with nextOffset until it disappears before ranking the whole portfolio.' };
 }

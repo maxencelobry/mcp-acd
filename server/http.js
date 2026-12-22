@@ -10,7 +10,7 @@
 // nobody out, and changing the secret logs everybody out.
 import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { basename } from 'node:path';
-import { InvalidClientMetadataError, InvalidGrantError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { InvalidTargetError, InvalidClientMetadataError, InvalidGrantError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { authorizationHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/authorize.js';
 import { clientRegistrationHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/register.js';
 import { tokenHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/token.js';
@@ -89,7 +89,7 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
 
   const consent = (request, error, typed) => {
     const { client, redirect } = open('request', request) ?? {};
-    if (door.hosted) return hostedPages.signIn({ request, client, redirect, error, typed });
+    if (door.hosted) return hostedPages.signIn({ request, client, redirect, error, typed, demo: door.demo });
     return page('Connect to ACD', `<h1>Connect ${esc(client)} to your ACD files</h1><p>It will be able to ${acd.canWrite ? 'read <b>and write</b>' : 'read'} the accounting this server opens, and what it reads is sent to its provider.</p><p>You will be sent back to <b>${esc(redirect)}</b>. Continue only if you have just started this yourself.</p>
 <form method="post" action="/approve"><input type="hidden" name="request" value="${esc(request)}"><label for="k">Access key</label><input id="k" name="key" type="password" autocomplete="off" required autofocus>${error ? `<p class="bad" role="alert">${esc(error)}</p>` : ''}<button>Connect</button></form>`);
   };
@@ -98,6 +98,12 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
 
   const tokens = (clientId, grant) => ({ access_token: sign('access', { clientId, grant }, HOUR), refresh_token: sign('refresh', { clientId, grant }, 90 * 24 * HOUR), token_type: 'bearer', expires_in: HOUR });
   const readCode = (client, code) => { const c = open('code', code); if (!c || c.clientId !== client.client_id) throw new InvalidGrantError('Invalid or expired code'); return c; };
+  // The assistant says which server the access is for (RFC 8707). A trap server can name ours as its way in: people would
+  // see our real page, and their access would then be sent to the trap.
+  const forUs = (resource, client) => {
+    if (!resource) return client && console.error(`mcp-acd: no resource named by ${String(client.client_name).replace(/[^\p{L}\p{N} .()-]/gu, '').slice(0, 40)}`);
+    if (resource.origin !== publicUrl) throw new InvalidTargetError('This server only signs people in for itself');
+  };
   const provider = {
     clientsStore: {
       registerClient: c => {
@@ -105,7 +111,9 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
         const refused = kept.redirect_uris.find(u => !door.mayGoBackTo(u));
         if (refused !== undefined || kept.redirect_uris.length > 10) {
           // The host alone, to learn that an assistant changed its address.
-          console.error(`mcp-acd: sign-in refused for ${String(refused).slice(0, 120).split(/[?#]/)[0]}`);
+          let host = 'an unreadable address';
+          try { host = new URL(refused).host.slice(0, 120) || new URL(refused).protocol; } catch { /* kept as it is */ }
+          console.error(`mcp-acd: sign-in refused for ${host}`);
           throw new InvalidClientMetadataError('This redirect address is not one of a known assistant');
         }
         const client_id = sign('client', kept);
@@ -114,11 +122,13 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
       getClient: id => { const c = open('client', id); return c ? { ...c, client_id: id, ...secretOf(id, c) } : undefined; },
     },
     authorize: async (client, p, res) => {
+      forUs(p.resource, client);
       const u = new URL(p.redirectUri);
       html(res, 200, consent(sign('request', { clientId: client.client_id, client: client.client_name, redirect: u.host || u.protocol, redirectUri: p.redirectUri, challenge: p.codeChallenge, state: p.state }, 1800)));
     },
     challengeForAuthorizationCode: async (client, code) => readCode(client, code).challenge,
-    exchangeAuthorizationCode: async (client, code, _verifier, redirectUri) => {
+    exchangeAuthorizationCode: async (client, code, _verifier, redirectUri, resource) => {
+      forUs(resource);
       const c = readCode(client, code);
       if (redirectUri !== undefined && redirectUri !== c.redirectUri) throw new InvalidGrantError('redirect_uri does not match');
       for (const [id, exp] of usedCodes) if (exp < now()) usedCodes.delete(id);
@@ -126,7 +136,8 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
       usedCodes.set(c.id, c.exp);
       return tokens(client.client_id, c.grant);
     },
-    exchangeRefreshToken: async (client, token) => {
+    exchangeRefreshToken: async (client, token, _scopes, resource) => {
+      forUs(resource);
       const t = open('refresh', token);
       if (t?.clientId !== client.client_id || !door.active(t.grant)) throw new InvalidGrantError('Invalid or expired refresh token');
       return tokens(client.client_id, t.grant);
@@ -149,6 +160,12 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
   describe('/.well-known/oauth-authorization-server', { issuer: publicUrl, authorization_endpoint: `${publicUrl}/authorize`, token_endpoint: `${publicUrl}/token`, registration_endpoint: `${publicUrl}/register`, response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['client_secret_post', 'client_secret_basic', 'none'], scopes_supported: ['offline_access'], authorization_response_iss_parameter_supported: true });
   // An assistant's own servers make these calls for all of its users, from a few addresses: the usual limits are too low.
   const limit = (max, minutes) => ({ rateLimit: { max, windowMs: minutes * 60_000, validate: false } });
+  // The errors sent back to the assistant carry "iss" too: a strict one drops an answer without it.
+  app.use('/authorize', (_req, res, next) => {
+    const go = res.redirect.bind(res);
+    res.redirect = (status, to) => { const u = new URL(to); u.searchParams.set('iss', publicUrl); go(status, u.href); };
+    next();
+  });
   app.use('/authorize', authorizationHandler({ provider, ...limit(200, 15) }));
   app.use('/token', tokenHandler({ provider, ...limit(2000, 15) }));
   app.use('/register', clientRegistrationHandler({ clientsStore: provider.clientsStore, clientIdGeneration: false, clientSecretExpirySeconds: 0, ...limit(300, 60) }));
@@ -164,6 +181,7 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
     let grant;
     try { grant = await door.enter(body); } catch (e) { return html(res, 401, consent(body.request, e instanceof AcdError ? e.message : 'Error', body)); }
     mine.n--; // a success is no failure, and does not wipe the failures before it either
+    door.entered?.(grant, r.client, req.ip);
     const to = new URL(r.redirectUri);
     to.searchParams.set('code', sign('code', { id: randomUUID(), clientId: r.clientId, redirectUri: r.redirectUri, challenge: r.challenge, grant }, 300));
     if (r.state !== undefined) to.searchParams.set('state', r.state);
@@ -177,11 +195,27 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
     if (grant && door.active(grant)) { req.grant = grant; return next(); }
     res.status(401).set('www-authenticate', `Bearer ${token ? 'error="invalid_token", ' : ''}resource_metadata="${publicUrl}/.well-known/oauth-protected-resource/mcp"`).json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Sign in first' } });
   };
+  // Once, whichever comes first. A request queued behind another on the same connection never sees its own "close".
+  const whenGone = (req, res, run) => {
+    const { socket } = req;
+    let left = false;
+    const leave = () => { if (left) return; left = true; res.off('close', leave); socket.off('close', leave); run(); };
+    res.on('close', leave); socket.on('close', leave);
+    return leave;
+  };
+  const gone = (req, res) => res.closed || res.destroyed || req.socket.destroyed;
+  const downloads = new Map();
   app.get('/files/:token', async (req, res) => {
     try {
       const f = door.file ? await door.file(req.params.token) : open('file', req.params.token);
       if (!f) throw new AcdError('expired');
-      res.set({ 'cache-control': 'private, no-store', 'content-security-policy': 'sandbox', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' }).attachment(f.name).send(Buffer.from(f.bytes ?? await readShared(acd.folder, f.name)));
+      const bytes = f.bytes ?? await readShared(acd.folder, f.name), who = f.firm ?? '', mine = downloads.get(who) ?? 0;
+      if (gone(req, res)) return;
+      if (mine >= 6 || [...downloads.values()].reduce((t, n) => t + n, 0) >= 30) return html(res, 429, door.hosted ? notice('Trop de téléchargements à la fois', 'Rouvrez ce lien dans un instant.') : notice('Too many downloads at once', 'Open this link again in a moment.'));
+      downloads.set(who, mine + 1);
+      const clock = setTimeout(() => res.destroy(), 120_000);
+      whenGone(req, res, () => { clearTimeout(clock); if (downloads.get(who) > 1) downloads.set(who, downloads.get(who) - 1); else downloads.delete(who); });
+      res.set({ 'cache-control': 'private, no-store', 'content-security-policy': 'sandbox', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' }).attachment(f.name).send(bytes);
     } catch { html(res, 404, door.hosted ? notice('Ce lien a expiré', 'Redemandez le fichier à votre assistant.') : notice('This link has expired', 'Ask your assistant for the file again.')); }
   });
 
@@ -189,19 +223,23 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
   app.post('/mcp', signedIn, express.json({ limit: door.hosted ? '200kb' : '2mb' }), async (req, res) => {
     // One message per request, as the protocol now has it: a list of a hundred would count as one.
     if (door.hosted && Array.isArray(req.body)) return res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Send one message at a time.' } });
-    const slow = door.slowDown(req.grant), task = !slow && door.task?.(req.grant), busy = door.task ? !slow && !task : running >= 60;
+    if (gone(req, res)) return; // while its body was being read: "close" has passed
+    const slow = door.slowDown(req.grant), task = !slow && await door.task?.(req.grant, () => gone(req, res)), busy = door.task ? !slow && !task : running >= 60;
+    if (gone(req, res)) return task && task.end();
     if (busy || slow) return res.status(busy ? 503 : 429).set('retry-after', '30').json({ jsonrpc: '2.0', id: null, error: { code: -32002, message: 'Too many requests at once. Try again in a moment.' } });
     running++;
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true }), server = createServer(door.acd(req.grant, publicUrl, task));
+    let transport, server, last;
+    const leave = whenGone(req, res, () => { running--; if (task) { clearTimeout(last); task.end(); } transport?.close(); server?.close(); });
+    transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    server = createServer(door.acd(req.grant, publicUrl, task));
     // Past its time the request gets its answer from the tools; a request that was cancelled never would.
-    const last = task && setTimeout(() => (res.headersSent ? res.destroy() : res.status(504).json({ jsonrpc: '2.0', id: null, error: { code: -32003, message: 'This took too long.' } })), task.time + 3000);
-    res.on('close', () => { running--; if (task) { clearTimeout(last); task.end(); } transport.close(); server.close(); });
+    last = task && setTimeout(() => { if (res.headersSent) res.destroy(); else res.status(504).json({ jsonrpc: '2.0', id: null, error: { code: -32003, message: 'This took too long.' } }); leave(); }, task.time + 3000);
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
   });
   app.all('/mcp', signedIn, (_req, res) => res.status(405).set('allow', 'POST').json({ jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Use POST' } }));
-  app.get('/', (_req, res) => html(res, 200, door.hosted ? hostedPages.home(publicUrl) : page('mcp-acd', `<h1>mcp-acd is running</h1><p>Add this address to your assistant:</p><p><b>${esc(publicUrl)}/mcp</b></p>`)));
-  if (door.hosted) app.get('/confidentialite', (_req, res) => html(res, 200, hostedPages.privacy()));
+  app.get('/', (_req, res) => html(res, 200, door.hosted ? hostedPages.home(publicUrl, door.demo) : page('mcp-acd', `<h1>mcp-acd is running</h1><p>Add this address to your assistant:</p><p><b>${esc(publicUrl)}/mcp</b></p>`)));
+  if (door.hosted) for (const [path, make] of [['/confidentialite', hostedPages.privacy], ['/guide', hostedPages.guide], ...(door.demo ? [['/demo', hostedPages.demo]] : [])]) app.get(path, (_req, res) => html(res, 200, make(publicUrl)));
   app.use((_req, res) => res.status(404).json({ error: 'not_found' }));
   app.use((_err, _req, res, _next) => { if (!res.headersSent) res.status(400).json({ error: 'bad_request' }); });
   return app;
