@@ -30,7 +30,10 @@ The connector already runs at `https://acd.maxencelobry.tech/mcp`.
 
 1. Get an access code: [see the offer and book a call](https://maxencelobry.tech/acd/) (page in French).
 2. **[Add it to Claude](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=ACD&connectorUrl=https%3A%2F%2Facd.maxencelobry.tech%2Fmcp)**, or paste the address in your assistant's connector settings.
-3. Sign in with your access code and your own ACD access.
+3. A sign-in page opens. Type your access code, the address of your ACD (copy it from your browser when ACD is open), and an [API key or an API user](#which-access-to-use).
+4. Ask your first question, for example *"Review this file before closing."*
+
+The access code belongs to your firm and only opens the service: it gives no access to any ACD by itself. Each person also needs an ACD access of their own, and sees only what that access opens. If the subscription ends, the code is removed and the connection stops at once.
 
 It is read only, hosted in France, and keeps neither your ACD access nor your accounting data on disk. [How your data is handled](https://acd.maxencelobry.tech/confidentialite) (in French). It is a paid service: the code in this repository stays free to run yourself.
 
