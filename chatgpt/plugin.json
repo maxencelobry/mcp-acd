@@ -1,0 +1,33 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "acd-file-review",
+  "version": "0.1.0",
+  "description": "Review a French accounting file before closing, from an FEC, trial balance or ledger exported from ACD (i-Suite Expert). Unofficial.",
+  "author": { "name": "Maxence Lobry", "url": "https://github.com/maxencelobry" },
+  "homepage": "https://github.com/maxencelobry/mcp-acd",
+  "repository": "https://github.com/maxencelobry/mcp-acd",
+  "license": "MIT",
+  "keywords": ["acd", "accounting", "france", "fec", "review"],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "File review for ACD users",
+        "shortDescription": "Review French accounting files",
+        "longDescription": "For French accounting firms. Attach the FEC, trial balance or ledger of a client, exported from ACD (i-Suite Expert) or from another French accounting software, and ask for a review before closing.\n\nIt looks for a cash box below zero, suspense accounts that are not cleared, shareholder accounts in debit, supplier invoices that may be booked twice, old unpaid invoices, months without a usual expense and purchases that may be fixed assets. It shows the entries behind each finding and lists the documents to ask the client for.\n\nFindings are clues for an accountant to confirm. The plugin only reads the file you attach: it does not connect to ACD and changes nothing there.\n\nUnofficial: not made, reviewed or supported by ACD. ACD and i-Suite Expert belong to their owner.",
+        "developerName": "Maxence Lobry",
+        "category": "Finance",
+        "capabilities": ["Review an FEC, a trial balance or a ledger", "List the documents to ask a client for"],
+        "websiteURL": "https://github.com/maxencelobry/mcp-acd",
+        "supportURL": "https://github.com/maxencelobry/mcp-acd/issues",
+        "privacyPolicyURL": "https://github.com/maxencelobry/mcp-acd/blob/main/chatgpt/README.md#privacy-policy",
+        "defaultPrompt": [
+          "Review this accounting file before closing.",
+          "Which supplier invoices may be booked twice? Show me the piece numbers.",
+          "Write the list of documents I should ask this client for."
+        ],
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/icon.png"
+      }
+    }
+  }
+}
