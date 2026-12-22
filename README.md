@@ -18,6 +18,10 @@ Analyse a client file, review it before closing, scan a whole portfolio, and boo
 
 ## Install
 
+### Try it in one minute
+
+**[Add "File review for ACD users" to Claude](https://claude.ai/customize/plugins/id/859b777f-192e-4abd-9e71-acf2c168d4fe%40anthropic-plugin-directory?via=directory)**, from Claude's plugin directory. Then attach an FEC exported from ACD and ask *"Review this file before closing."* No API key, nothing to install on your computer. This skill works on the file you attach: to let Claude read ACD directly, install the connector below.
+
 ### Claude Desktop
 
 1. Download **[mcp-acd.mcpb](https://github.com/maxencelobry/mcp-acd/releases/latest/download/mcp-acd.mcpb)**.

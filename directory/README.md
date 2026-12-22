@@ -6,6 +6,8 @@ A skill for French accounting firms. Give Claude an export of a client file and 
 
 ## Install
 
+**[Add it to Claude](https://claude.ai/customize/plugins/id/859b777f-192e-4abd-9e71-acf2c168d4fe%40anthropic-plugin-directory?via=directory)** from Claude's plugin directory, or in Claude Code:
+
 ```
 /plugin install acd-file-review --marketplace maxencelobry/mcp-acd
 ```
