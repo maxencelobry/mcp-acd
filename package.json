@@ -1,6 +1,6 @@
 {
   "name": "mcp-acd",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Unofficial MCP server for ACD (i-Suite Expert), the French accounting suite.",
   "type": "module",
   "bin": {
@@ -13,7 +13,7 @@
   "engines": {
     "node": ">=20.10"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "author": "Maxence Lobry",
   "repository": {
     "type": "git",

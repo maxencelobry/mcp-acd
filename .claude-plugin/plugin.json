@@ -1,6 +1,6 @@
 {
   "name": "mcp-acd",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Analyse, review and keep ACD (i-Suite Expert) accounting files from Claude. Unofficial.",
   "author": {
     "name": "Maxence Lobry",
@@ -8,7 +8,7 @@
   },
   "homepage": "https://github.com/maxencelobry/mcp-acd",
   "repository": "https://github.com/maxencelobry/mcp-acd",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "keywords": [
     "acd",
     "accounting",

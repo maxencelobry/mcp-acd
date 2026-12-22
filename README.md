@@ -8,7 +8,7 @@ Analyse a client file, review it before closing, scan a whole portfolio, and boo
 
 [![Tests](https://github.com/maxencelobry/mcp-acd/actions/workflows/test.yml/badge.svg)](https://github.com/maxencelobry/mcp-acd/actions/workflows/test.yml)
 [![Release](https://img.shields.io/github/v/release/maxencelobry/mcp-acd)](https://github.com/maxencelobry/mcp-acd/releases/latest)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: MIT with Commons Clause](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-blue)](LICENSE)
 
 [Install](#install) · [What you can ask](#what-you-can-ask) · [Tools](#tools) · [Safety](#safety) · [Other assistants](docs/assistants.md)
 
@@ -134,4 +134,9 @@ The software is free. For help installing it in your firm and training your team
 
 ## License
 
-[MIT](LICENSE), without warranty.
+[MIT with the Commons Clause](LICENSE), without warranty.
+
+- **You may** use it for free in your firm, on as many client files as you want, read the code and change it.
+- **You may not** sell it, host it for others for a fee, or sell a product or a service built mostly on it, setup and support included.
+
+For anything else, [ask the author](https://github.com/maxencelobry/mcp-acd/issues). The small file review skill in [`directory/`](directory) stays under the plain MIT license.

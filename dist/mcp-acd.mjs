@@ -69846,7 +69846,7 @@ async function writeOperation(acd, { operation, dossier: dossier2, params, query
 }
 
 // server/index.js
-var VERSION = "0.2.1";
+var VERSION = "0.2.2";
 var MAX_ANSWER = 6e4;
 var compact = (key, value) => value === null || value === "" || (key === "debit" || key === "credit") && value === 0 || Array.isArray(value) && !value.length && key === "due" ? void 0 : value;
 var table = (list, columns2) => ({ columns: columns2, rows: list.map((x) => columns2.map((c) => x[c] ?? "")) });
