@@ -191,6 +191,25 @@ To cut everyone off, change `ACD_ACCESS_KEY` and restart.
 
 </details>
 
+<details><summary>One server for several firms</summary>
+
+`--hosted` instead of `--http` lets several firms share one server, each with its own ACD access. It only reads: the writing tools are not there at all.
+
+```
+ACD_PUBLIC_URL=https://acd.example.fr
+ACD_SECRET=the-output-of-openssl-rand-base64-48
+ACD_FIRMS=/etc/mcp-acd/firms.json
+```
+
+- `node scripts/firm.mjs firms.json add "Firm name"` prints the firm's access code, once. `remove <id>` cuts it off at once.
+- Each person types the firm's code, the ACD address and an ACD access on the sign-in page. That access travels encrypted (AES-256-GCM) inside the assistant's token, and is never written to disk.
+- The server refuses private addresses and redirects, and only sends people back to known assistants.
+- Put HTTPS directly in front of it. If a proxy stands in between, check that it also speaks HTTPS to your server.
+
+The [license](../LICENSE) does not let you host it for others for a fee.
+
+</details>
+
 ### Step 2: add it to your assistant
 
 The address to give is always `https://acd.your-firm.fr/mcp`.

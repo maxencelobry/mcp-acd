@@ -106,7 +106,7 @@ The last row covers 142 operations of the ACD API: 89 that read and 53 that writ
 | `ACD_WRITE` | `true` to allow writing |
 | `ACD_FOLDER` | The only folder files are read from and saved to |
 
-[Online mode](docs/assistants.md#in-the-browser) adds `ACD_ACCESS_KEY`, `ACD_PUBLIC_URL`, `HOST` and `PORT`.
+[Online mode](docs/assistants.md#in-the-browser) adds `ACD_ACCESS_KEY`, `ACD_PUBLIC_URL`, `HOST` and `PORT`. A server shared by several firms has [its own settings](docs/assistants.md#in-the-browser).
 
 ## Status
 
@@ -114,7 +114,7 @@ Early version: start with a test file, and check what the assistant says before 
 
 - **Tried on ACD's sandbox with an API key:** analysis, review, client report, entries, lettering, account creation, document upload, FEC export.
 - **Not yet tried on a real server:** the API user access, so the portfolio scan over several files, and document download.
-- **Assistants:** Codex and GitHub Copilot CLI each answered a full review question on the sandbox file, with the right revenue, net result and findings. The browser sign-in is covered by automated tests, but ChatGPT, Mistral and Copilot Studio have not been tried for real yet.
+- **Assistants:** Codex and GitHub Copilot CLI each answered a full review question on the sandbox file, with the right revenue, net result and findings. The browser sign-in was run in full with the official MCP client on the sandbox file, but ChatGPT, Mistral and Copilot Studio have not been tried for real yet.
 
 ## Development
 

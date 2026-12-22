@@ -1,20 +1,24 @@
 // The online mode, for assistants that live in the browser and cannot start a program on the computer: ChatGPT, Mistral,
-// Copilot Studio, Claude on the web. One firm runs one server, behind HTTPS, protected by one access key.
+// Copilot Studio, Claude on the web. Two kinds of server share this file:
+// - one firm runs its own (--http), protected by one access key, which also works directly in the request
+//   ("Authorization: Bearer <key>" or "X-API-Key: <key>");
+// - one server for several firms (--hosted), where each firm types its own access: see hosted.js.
 //
-// Two ways to sign in, both opened by that key:
-// - OAuth 2.1 (dynamic registration, PKCE): the assistant opens our page, the user types the key once;
-// - the key itself in the request, "Authorization: Bearer <key>" or "X-API-Key: <key>".
+// Either way the assistant signs in with OAuth 2.1 (dynamic registration, PKCE) and opens our page once.
 //
-// Nothing is stored. Clients, codes and tokens are signed with a secret drawn from the access key, so a restart logs
-// nobody out, and changing the key logs everybody out.
-import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+// Nothing is stored. Clients, codes and tokens are encrypted with a key drawn from the server's secret, so a restart logs
+// nobody out, and changing the secret logs everybody out.
+import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { basename } from 'node:path';
-import { mcpAuthRouter } from '@modelcontextprotocol/sdk/server/auth/router.js';
-import { InvalidGrantError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { InvalidClientMetadataError, InvalidGrantError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { authorizationHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/authorize.js';
+import { clientRegistrationHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/register.js';
+import { tokenHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/token.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import express from 'express';
 import { AcdError } from './acd.js';
 import { readShared } from './files.js';
+import { hostedPages } from './pages.js';
 
 const HOUR = 3600;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -30,17 +34,25 @@ export function readHttpConfig(env = process.env) {
   return { accessKey, publicUrl: url.origin, host: env.HOST || '127.0.0.1', port: Number(env.PORT) || 3000 };
 }
 
-function signer(accessKey) {
-  const secret = createHash('sha256').update(`mcp-acd ${accessKey}`).digest(), mac = s => createHmac('sha256', secret).update(s).digest('base64url');
+/** Encrypts what is handed to the assistant and comes back later. Each use has its own label, so that a refresh token
+ *  can never pass for an access token. */
+export function sealer(secret) {
+  const key = Buffer.from(hkdfSync('sha256', secret, 'mcp-acd', 'seal', 32)), macKey = Buffer.from(hkdfSync('sha256', secret, 'mcp-acd', 'mac', 32));
   return {
-    mac,
-    sign: (kind, data, seconds) => { const body = Buffer.from(JSON.stringify({ kind, ...data, ...(seconds ? { exp: now() + seconds } : {}) })).toString('base64url'); return `${body}.${mac(body)}`; },
-    /** The signed data, or null when it is forged, expired, or was made for another use. */
+    mac: s => createHmac('sha256', macKey).update(s).digest('base64url'),
+    sign: (kind, data, seconds) => {
+      const iv = randomBytes(12), c = createCipheriv('aes-256-gcm', key, iv).setAAD(Buffer.from(kind));
+      return Buffer.concat([iv, c.update(JSON.stringify({ ...data, ...(seconds ? { exp: now() + seconds } : {}) }), 'utf8'), c.final(), c.getAuthTag()]).toString('base64url');
+    },
+    /** What was sealed, or null when it is forged, expired, or was made for another use. */
     open: (kind, token) => {
-      const [body, sig, more] = String(token ?? '').split('.');
-      if (!body || !sig || more !== undefined || !same(mac(body), sig)) return null;
-      const data = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
-      return data.kind === kind && !(data.exp < now()) ? data : null;
+      try {
+        const b = Buffer.from(String(token ?? ''), 'base64url');
+        if (b.length < 30) return null;
+        const d = createDecipheriv('aes-256-gcm', key, b.subarray(0, 12), { authTagLength: 16 }).setAAD(Buffer.from(kind)).setAuthTag(b.subarray(-16));
+        const data = JSON.parse(Buffer.concat([d.update(b.subarray(12, -16)), d.final()]).toString('utf8'));
+        return data.exp < now() ? null : data;
+      } catch { return null; }
     },
   };
 }
@@ -51,32 +63,52 @@ main{width:min(420px,calc(100vw - 32px));box-sizing:border-box;background:light-
 label{display:block;font-size:14px;margin:18px 0 6px}input,button{width:100%;box-sizing:border-box;font:inherit;padding:11px 12px;border-radius:8px}input{border:1px solid light-dark(#b9bfc9,#4a515a);background:transparent;color:inherit}
 button{margin-top:14px;border:0;background:light-dark(#16181d,#eceef1);color:light-dark(#fff,#16181d);font-weight:600;cursor:pointer}.bad{color:light-dark(#b3261e,#ff9d94)}b{overflow-wrap:anywhere}</style></head><body><main>${body}</main></body></html>`;
 
-/** `createServer` makes one MCP server; `acd` is shared, so that calls to the firm's server still leave one at a time. */
-export function createHttpApp({ accessKey, publicUrl }, { acd, createServer }) {
-  const { sign, open, mac } = signer(accessKey), usedCodes = new Map(), attempts = [];
+/** The way in of a server that belongs to one firm: one access key, one ACD access, one folder. */
+const ownAccess = ({ accessKey }, acd, link) => ({
+  mayGoBackTo: () => true,
+  enter: async body => { if (!same(body.key?.trim() ?? '', accessKey)) throw new AcdError('This is not the access key.'); return {}; },
+  active: () => true,
+  direct: token => same(token, accessKey),
+  // A file saved here is out of the user's reach: they get a link that works for an hour.
+  acd: () => ({ ...acd, linkTo: link }),
+  slowDown: () => false,
+});
+
+/** `createServer` makes one MCP server. `acd` is the firm's client; a hosted server gives `access` instead (hosted.js). */
+export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createServer }) {
+  const { sign, open, mac } = sealer(secret ?? accessKey), usedCodes = new Map(), attempts = new Map();
+  const door = access ?? ownAccess({ accessKey }, acd, path => `${publicUrl}/files/${sign('file', { name: basename(path) }, HOUR)}`);
   const secretOf = (id, c) => (c.token_endpoint_auth_method === 'none' ? {} : { client_secret: mac(`secret ${id}`), client_secret_expires_at: 0 });
 
-  const consent = (request, error) => {
+  const consent = (request, error, typed) => {
     const { client, redirect } = open('request', request) ?? {};
+    if (door.hosted) return hostedPages.signIn({ request, client, redirect, error, typed });
     return page('Connect to ACD', `<h1>Connect ${esc(client)} to your ACD files</h1><p>It will be able to ${acd.canWrite ? 'read <b>and write</b>' : 'read'} the accounting this server opens, and what it reads is sent to its provider.</p><p>You will be sent back to <b>${esc(redirect)}</b>. Continue only if you have just started this yourself.</p>
 <form method="post" action="/approve"><input type="hidden" name="request" value="${esc(request)}"><label for="k">Access key</label><input id="k" name="key" type="password" autocomplete="off" required autofocus>${error ? `<p class="bad" role="alert">${esc(error)}</p>` : ''}<button>Connect</button></form>`);
   };
-  const html = (res, status, body) => res.status(status).set({ 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'", 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' }).type('html').send(body);
+  const notice = (title, text) => (door.hosted ? hostedPages.notice(title, text) : page(title, `<h1>${esc(title)}</h1><p>${esc(text)}</p>`));
+  const html = (res, status, body) => res.status(status).set({ 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'", 'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store, no-transform' }).type('html').send(body);
 
-  const tokens = clientId => ({ access_token: sign('access', { clientId }, HOUR), refresh_token: sign('refresh', { clientId }, 90 * 24 * HOUR), token_type: 'bearer', expires_in: HOUR });
+  const tokens = (clientId, grant) => ({ access_token: sign('access', { clientId, grant }, HOUR), refresh_token: sign('refresh', { clientId, grant }, 90 * 24 * HOUR), token_type: 'bearer', expires_in: HOUR });
   const readCode = (client, code) => { const c = open('code', code); if (!c || c.clientId !== client.client_id) throw new InvalidGrantError('Invalid or expired code'); return c; };
   const provider = {
     clientsStore: {
       registerClient: c => {
         const kept = { redirect_uris: c.redirect_uris.map(String), client_name: String(c.client_name ?? 'An assistant').slice(0, 80), token_endpoint_auth_method: c.token_endpoint_auth_method ?? 'client_secret_post', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] };
+        const refused = kept.redirect_uris.find(u => !door.mayGoBackTo(u));
+        if (refused !== undefined || kept.redirect_uris.length > 10) {
+          // The host alone, to learn that an assistant changed its address.
+          console.error(`mcp-acd: sign-in refused for ${String(refused).slice(0, 120).split(/[?#]/)[0]}`);
+          throw new InvalidClientMetadataError('This redirect address is not one of a known assistant');
+        }
         const client_id = sign('client', kept);
         return { ...kept, client_id, client_id_issued_at: now(), ...secretOf(client_id, kept) };
       },
-      getClient: id => { const c = open('client', id); if (!c) return undefined; const { kind, ...kept } = c; return { ...kept, client_id: id, ...secretOf(id, kept) }; },
+      getClient: id => { const c = open('client', id); return c ? { ...c, client_id: id, ...secretOf(id, c) } : undefined; },
     },
     authorize: async (client, p, res) => {
       const u = new URL(p.redirectUri);
-      html(res, 200, consent(sign('request', { clientId: client.client_id, client: client.client_name, redirect: u.host || u.protocol, redirectUri: p.redirectUri, challenge: p.codeChallenge, state: p.state }, 600)));
+      html(res, 200, consent(sign('request', { clientId: client.client_id, client: client.client_name, redirect: u.host || u.protocol, redirectUri: p.redirectUri, challenge: p.codeChallenge, state: p.state }, 1800)));
     },
     challengeForAuthorizationCode: async (client, code) => readCode(client, code).challenge,
     exchangeAuthorizationCode: async (client, code, _verifier, redirectUri) => {
@@ -85,9 +117,13 @@ export function createHttpApp({ accessKey, publicUrl }, { acd, createServer }) {
       for (const [id, exp] of usedCodes) if (exp < now()) usedCodes.delete(id);
       if (usedCodes.has(c.id)) throw new InvalidGrantError('This code was already used');
       usedCodes.set(c.id, c.exp);
-      return tokens(client.client_id);
+      return tokens(client.client_id, c.grant);
     },
-    exchangeRefreshToken: async (client, token) => { if (open('refresh', token)?.clientId !== client.client_id) throw new InvalidGrantError('Invalid or expired refresh token'); return tokens(client.client_id); },
+    exchangeRefreshToken: async (client, token) => {
+      const t = open('refresh', token);
+      if (t?.clientId !== client.client_id || !door.active(t.grant)) throw new InvalidGrantError('Invalid or expired refresh token');
+      return tokens(client.client_id, t.grant);
+    },
     verifyAccessToken: async token => { const t = open('access', token); if (!t) throw new InvalidTokenError('Invalid or expired token'); return { token, clientId: t.clientId, scopes: [], expiresAt: t.exp }; },
   };
 
@@ -98,42 +134,63 @@ export function createHttpApp({ accessKey, publicUrl }, { acd, createServer }) {
     if (basic && req.body && !req.body.client_id) { const [id, secret] = Buffer.from(basic, 'base64').toString('utf8').split(':').map(x => { try { return decodeURIComponent(x); } catch { return x; } }); Object.assign(req.body, { client_id: id, client_secret: secret }); }
     next();
   });
-  app.use(mcpAuthRouter({ provider, issuerUrl: new URL(publicUrl), resourceServerUrl: new URL('/mcp', publicUrl), resourceName: 'ACD (mcp-acd)', scopesSupported: ['offline_access'], // ChatGPT stays signed in only when this is announced
-    clientRegistrationOptions: { clientIdGeneration: false, clientSecretExpirySeconds: 0 } }));
+  // Written here rather than by the SDK, to announce the "iss" parameter: with it, ChatGPT always comes back to the same
+  // address. offline_access is announced because ChatGPT stays signed in only then.
+  const describe = (path, data) => app.get(path, (_req, res) => res.set({ 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'cache-control': 'public, max-age=300' }).json(data));
+  app.options('/.well-known/{*any}', (_req, res) => res.set({ 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }).sendStatus(204));
+  describe(['/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-protected-resource'], { resource: `${publicUrl}/mcp`, authorization_servers: [publicUrl], scopes_supported: ['offline_access'], bearer_methods_supported: ['header'], resource_name: 'ACD (mcp-acd)' });
+  describe('/.well-known/oauth-authorization-server', { issuer: publicUrl, authorization_endpoint: `${publicUrl}/authorize`, token_endpoint: `${publicUrl}/token`, registration_endpoint: `${publicUrl}/register`, response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['client_secret_post', 'client_secret_basic', 'none'], scopes_supported: ['offline_access'], authorization_response_iss_parameter_supported: true });
+  // An assistant's own servers make these calls for all of its users, from a few addresses: the usual limits are too low.
+  const limit = (max, minutes) => ({ rateLimit: { max, windowMs: minutes * 60_000, validate: false } });
+  app.use('/authorize', authorizationHandler({ provider, ...limit(200, 15) }));
+  app.use('/token', tokenHandler({ provider, ...limit(2000, 15) }));
+  app.use('/register', clientRegistrationHandler({ clientsStore: provider.clientsStore, clientIdGeneration: false, clientSecretExpirySeconds: 0, ...limit(300, 60) }));
 
   app.post('/approve', express.urlencoded({ extended: false, limit: '20kb' }), async (req, res) => {
-    const r = open('request', req.body?.request);
-    if (!r) return html(res, 400, page('Expired', '<h1>This page has expired</h1><p>Start the connection again from your assistant.</p>'));
-    // The key is far too long to be guessed; this only keeps the log and the machine quiet.
-    while (attempts[0] < now() - 60) attempts.shift();
-    if (attempts.length >= 20) return html(res, 429, consent(req.body.request, 'Too many attempts. Wait a minute.'));
-    if (!same(req.body.key?.trim() ?? '', accessKey)) { attempts.push(now()); return html(res, 401, consent(req.body.request, 'This is not the access key.')); }
+    const body = req.body ?? {}, r = open('request', body.request);
+    if (!r) return html(res, 400, door.hosted ? notice('Cette page a expiré', 'Relancez la connexion depuis votre assistant.') : notice('This page has expired', 'Start the connection again from your assistant.'));
+    for (const [ip, a] of attempts) if (a.since < now() - 600) attempts.delete(ip);
+    const mine = attempts.get(req.ip) ?? { since: now(), n: 0 };
+    if (mine.n >= 10) return html(res, 429, consent(body.request, door.hosted ? 'Trop d’essais. Attendez dix minutes.' : 'Too many attempts. Wait ten minutes.', body));
+    attempts.set(req.ip, mine);
+    mine.n++;
+    let grant;
+    try { grant = await door.enter(body); } catch (e) { return html(res, 401, consent(body.request, e instanceof AcdError ? e.message : 'Error', body)); }
+    attempts.delete(req.ip);
     const to = new URL(r.redirectUri);
-    to.searchParams.set('code', sign('code', { id: randomUUID(), clientId: r.clientId, redirectUri: r.redirectUri, challenge: r.challenge }, 300));
+    to.searchParams.set('code', sign('code', { id: randomUUID(), clientId: r.clientId, redirectUri: r.redirectUri, challenge: r.challenge, grant }, 300));
     if (r.state !== undefined) to.searchParams.set('state', r.state);
-    res.set('cache-control', 'no-store').redirect(302, to.href);
+    to.searchParams.set('iss', publicUrl);
+    res.set({ 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).redirect(302, to.href);
   });
 
   const signedIn = (req, res, next) => {
     const token = /^Bearer (.+)$/i.exec(req.headers.authorization ?? '')?.[1]?.trim() ?? req.headers['x-api-key'];
-    if (token && (same(token, accessKey) || open('access', token))) return next();
+    const grant = token && (door.direct?.(token) ? {} : open('access', token)?.grant);
+    if (grant && door.active(grant)) { req.grant = grant; return next(); }
     res.status(401).set('www-authenticate', `Bearer ${token ? 'error="invalid_token", ' : ''}resource_metadata="${publicUrl}/.well-known/oauth-protected-resource/mcp"`).json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Sign in first' } });
   };
-  // A file saved here is out of the user's reach: they get a link that works for an hour.
-  const online = { ...acd, linkTo: path => `${publicUrl}/files/${sign('file', { name: basename(path) }, HOUR)}` };
   app.get('/files/:token', async (req, res) => {
-    const f = open('file', req.params.token);
-    try { if (!f) throw new AcdError('expired'); res.set({ 'cache-control': 'private, no-store', 'content-security-policy': 'sandbox', 'x-content-type-options': 'nosniff' }).attachment(f.name).send(await readShared(acd.folder, f.name)); } catch { html(res, 404, page('Not found', '<h1>This link has expired</h1><p>Ask your assistant for the file again.</p>')); }
+    try {
+      const f = door.file ? await door.file(req.params.token) : open('file', req.params.token);
+      if (!f) throw new AcdError('expired');
+      res.set({ 'cache-control': 'private, no-store', 'content-security-policy': 'sandbox', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' }).attachment(f.name).send(Buffer.from(f.bytes ?? await readShared(acd.folder, f.name)));
+    } catch { html(res, 404, door.hosted ? notice('Ce lien a expiré', 'Redemandez le fichier à votre assistant.') : notice('This link has expired', 'Ask your assistant for the file again.')); }
   });
 
+  let running = 0;
   app.post('/mcp', signedIn, express.json({ limit: '2mb' }), async (req, res) => {
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true }), server = createServer(online);
-    res.on('close', () => { transport.close(); server.close(); });
+    const busy = running >= 60;
+    if (busy || door.slowDown(req.grant)) return res.status(busy ? 503 : 429).set('retry-after', '30').json({ jsonrpc: '2.0', id: null, error: { code: -32002, message: 'Too many requests at once. Try again in a moment.' } });
+    running++;
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true }), server = createServer(door.acd(req.grant, publicUrl));
+    res.on('close', () => { running--; transport.close(); server.close(); });
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
   });
   app.all('/mcp', signedIn, (_req, res) => res.status(405).set('allow', 'POST').json({ jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Use POST' } }));
-  app.get('/', (_req, res) => html(res, 200, page('mcp-acd', `<h1>mcp-acd is running</h1><p>Add this address to your assistant:</p><p><b>${esc(publicUrl)}/mcp</b></p>`)));
+  app.get('/', (_req, res) => html(res, 200, door.hosted ? hostedPages.home(publicUrl) : page('mcp-acd', `<h1>mcp-acd is running</h1><p>Add this address to your assistant:</p><p><b>${esc(publicUrl)}/mcp</b></p>`)));
+  if (door.hosted) app.get('/confidentialite', (_req, res) => html(res, 200, hostedPages.privacy()));
   app.use((_req, res) => res.status(404).json({ error: 'not_found' }));
   app.use((_err, _req, res, _next) => { if (!res.headersSent) res.status(400).json({ error: 'bad_request' }); });
   return app;
