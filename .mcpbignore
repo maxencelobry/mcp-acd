@@ -3,3 +3,6 @@
 !LICENSE
 !dist
 !dist/mcp-acd.mjs
+!.claude-plugin
+.claude-plugin/*.json
+!.claude-plugin/icon.png

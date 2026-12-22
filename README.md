@@ -33,12 +33,18 @@ Analyse a client file, review it before closing, scan a whole portfolio, and boo
 
 Claude then asks for your ACD address and key. The plugin also brings a [skill](skills/acd-accounting/SKILL.md) that teaches Claude which tool to use first, which saves tokens. It needs Node.js 20.10 or later.
 
-### Everything else
+### Other assistants
 
-| Assistant | How it connects |
+| Assistant | Install |
 |---|---|
-| GitHub Copilot, Codex, Gemini CLI, Cursor | [On your computer](docs/assistants.md#on-your-computer) |
-| ChatGPT, Mistral, Microsoft Copilot Studio, Claude on the web | [Through a server you host](docs/assistants.md#online) |
+| **GitHub Copilot** (VS Code) | [Install in one click](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522acd%2522%252C%2522type%2522%253A%2522stdio%2522%252C%2522command%2522%253A%2522npx%2522%252C%2522args%2522%253A%255B%2522-y%2522%252C%2522https%253A%252F%252Fgithub.com%252Fmaxencelobry%252Fmcp-acd%252Freleases%252Flatest%252Fdownload%252Fmcp-acd.tgz%2522%255D%252C%2522env%2522%253A%257B%2522ACD_URL%2522%253A%2522%2524%257Binput%253Aacd-url%257D%2522%252C%2522ACD_API_KEY%2522%253A%2522%2524%257Binput%253Aacd-key%257D%2522%257D%252C%2522inputs%2522%253A%255B%257B%2522type%2522%253A%2522promptString%2522%252C%2522id%2522%253A%2522acd-url%2522%252C%2522description%2522%253A%2522ACD%2520address%2520with%2520its%2520reference%252C%2520such%2520as%2520https%253A%252F%252Fisuite.your-firm.fr%252Fcnx1225%2522%257D%252C%257B%2522type%2522%253A%2522promptString%2522%252C%2522id%2522%253A%2522acd-key%2522%252C%2522description%2522%253A%2522ACD%2520API%2520key%2522%252C%2522password%2522%253Atrue%257D%255D%257D) · [steps](docs/assistants.md#github-copilot-in-vs-code) |
+| **Cursor** | [Install in one click](https://cursor.com/en/install-mcp?name=acd&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImh0dHBzOi8vZ2l0aHViLmNvbS9tYXhlbmNlbG9icnkvbWNwLWFjZC9yZWxlYXNlcy9sYXRlc3QvZG93bmxvYWQvbWNwLWFjZC50Z3oiXSwiZW52Ijp7IkFDRF9VUkwiOiJodHRwczovL2lzdWl0ZS55b3VyLWZpcm0uZnIvY254MTIyNSIsIkFDRF9BUElfS0VZIjoieW91ci1rZXkifX0%3D) · [steps](docs/assistants.md#cursor) |
+| **Codex** | [One command](docs/assistants.md#codex) |
+| **GitHub Copilot CLI** | [One command](docs/assistants.md#github-copilot-cli) |
+| **Gemini CLI and others** | [One settings file](docs/assistants.md#gemini-cli-and-others) |
+| **ChatGPT** | [Steps](docs/assistants.md#chatgpt), with [a server for your firm](docs/assistants.md#in-the-browser) |
+| **Mistral** | [Steps](docs/assistants.md#mistral), with [a server for your firm](docs/assistants.md#in-the-browser) |
+| **Microsoft Copilot Studio** | [Steps](docs/assistants.md#microsoft-copilot-studio), with [a server for your firm](docs/assistants.md#in-the-browser) |
 
 ### Which access to use
 
@@ -96,7 +102,7 @@ The last row covers 142 operations of the ACD API: 89 that read and 53 that writ
 | `ACD_WRITE` | `true` to allow writing |
 | `ACD_FOLDER` | The only folder files are read from and saved to |
 
-[Online mode](docs/assistants.md#online) adds `ACD_ACCESS_KEY`, `ACD_PUBLIC_URL`, `HOST` and `PORT`.
+[Online mode](docs/assistants.md#in-the-browser) adds `ACD_ACCESS_KEY`, `ACD_PUBLIC_URL`, `HOST` and `PORT`.
 
 ## Status
 
@@ -104,7 +110,7 @@ Early version: start with a test file, and check what the assistant says before 
 
 - **Tried on ACD's sandbox with an API key:** analysis, review, client report, entries, lettering, account creation, document upload, FEC export.
 - **Not yet tried on a real server:** the API user access, so the portfolio scan over several files, and document download.
-- **Assistants:** the sign-in and the tools are covered by automated tests that follow the MCP standard. Each assistant's own screens have not been tried one by one yet.
+- **Assistants:** Codex and GitHub Copilot CLI each answered a full review question on the sandbox file, with the right revenue, net result and findings. The browser sign-in is covered by automated tests, but ChatGPT, Mistral and Copilot Studio have not been tried for real yet.
 
 ## Development
 

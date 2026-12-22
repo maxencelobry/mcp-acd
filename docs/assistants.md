@@ -1,117 +1,233 @@
-# Connecting an assistant
+# Connecting your assistant
 
-There are two ways in:
+Find yours, then follow its steps.
 
-- **On your computer.** The assistant starts the program itself. Simplest, and nothing is exposed to the internet.
-- **Online.** Assistants that live in the browser cannot start a program, so you host the server and give them its address.
+| On your computer, 2 minutes | In the browser, needs a server |
+|---|---|
+| [Claude Desktop](#claude-desktop) | [ChatGPT](#chatgpt) |
+| [Claude Code](#claude-code) | [Mistral](#mistral) |
+| [GitHub Copilot in VS Code](#github-copilot-in-vs-code) | [Microsoft Copilot Studio](#microsoft-copilot-studio) |
+| [GitHub Copilot CLI](#github-copilot-cli) | [Claude on the web](#claude-on-the-web) |
+| [Codex](#codex) | |
+| [Cursor](#cursor) | |
+| [Gemini CLI and others](#gemini-cli-and-others) | |
+
+**Before you start**, have two things ready:
+
+1. Your ACD address with its connection reference, such as `https://isuite.your-firm.fr/cnx1225`.
+2. An API key, created in ACD's client portal: *profil › Mes clés API*.
+
+Except for Claude Desktop, the computer also needs [Node.js](https://nodejs.org) 20.10 or later.
+
+Writing stays off unless you add the setting `ACD_WRITE=true`. To exchange files, add `ACD_FOLDER` with a folder path.
+
+---
 
 ## On your computer
 
-You need [Node.js](https://nodejs.org) 20.10 or later. Replace the address and the key with yours. To allow writing, add `ACD_WRITE=true`; to exchange files, add `ACD_FOLDER` with a folder path.
+### Claude Desktop
 
-### GitHub Copilot (VS Code)
+1. Download [mcp-acd.mcpb](https://github.com/maxencelobry/mcp-acd/releases/latest/download/mcp-acd.mcpb).
+2. Double-click it and confirm.
+3. Fill in the address and the key.
 
-Put this in `.vscode/mcp.json`. VS Code asks for the key and hides it.
+### Claude Code
+
+1. Type these two lines, one after the other:
+
+   ```
+   /plugin marketplace add maxencelobry/mcp-acd
+   ```
+   ```
+   /plugin install mcp-acd@mcp-acd
+   ```
+2. Fill in the address and the key when asked.
+
+### GitHub Copilot in VS Code
+
+1. Click **[Install in VS Code](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522acd%2522%252C%2522type%2522%253A%2522stdio%2522%252C%2522command%2522%253A%2522npx%2522%252C%2522args%2522%253A%255B%2522-y%2522%252C%2522https%253A%252F%252Fgithub.com%252Fmaxencelobry%252Fmcp-acd%252Freleases%252Flatest%252Fdownload%252Fmcp-acd.tgz%2522%255D%252C%2522env%2522%253A%257B%2522ACD_URL%2522%253A%2522%2524%257Binput%253Aacd-url%257D%2522%252C%2522ACD_API_KEY%2522%253A%2522%2524%257Binput%253Aacd-key%257D%2522%257D%252C%2522inputs%2522%253A%255B%257B%2522type%2522%253A%2522promptString%2522%252C%2522id%2522%253A%2522acd-url%2522%252C%2522description%2522%253A%2522ACD%2520address%2520with%2520its%2520reference%252C%2520such%2520as%2520https%253A%252F%252Fisuite.your-firm.fr%252Fcnx1225%2522%257D%252C%257B%2522type%2522%253A%2522promptString%2522%252C%2522id%2522%253A%2522acd-key%2522%252C%2522description%2522%253A%2522ACD%2520API%2520key%2522%252C%2522password%2522%253Atrue%257D%255D%257D)** and confirm.
+2. Type the address and the key when VS Code asks. The key is hidden.
+3. Open Copilot Chat in **Agent** mode.
+
+<details><summary>The button does nothing? Set it up by hand</summary>
+
+Create `.vscode/mcp.json` in your folder:
 
 ```json
 {
   "inputs": [
-    { "type": "promptString", "id": "acd-key", "description": "ACD API key", "password": true }
+    {
+      "type": "promptString",
+      "id": "acd-url",
+      "description": "ACD address with its reference, such as https://isuite.your-firm.fr/cnx1225"
+    },
+    {
+      "type": "promptString",
+      "id": "acd-key",
+      "description": "ACD API key",
+      "password": true
+    }
   ],
   "servers": {
     "acd": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "https://github.com/maxencelobry/mcp-acd/releases/download/v0.2.0/mcp-acd.tgz"],
-      "env": { "ACD_URL": "https://isuite.your-firm.fr/cnx1225", "ACD_API_KEY": "${input:acd-key}" }
+      "args": [
+        "-y",
+        "https://github.com/maxencelobry/mcp-acd/releases/latest/download/mcp-acd.tgz"
+      ],
+      "env": {
+        "ACD_URL": "${input:acd-url}",
+        "ACD_API_KEY": "${input:acd-key}"
+      }
     }
   }
 }
 ```
+
+</details>
+
+### GitHub Copilot CLI
+
+1. Run this in a terminal, with your own address and key:
+
+   ```
+   copilot mcp add acd --env ACD_URL=https://isuite.your-firm.fr/cnx1225 --env ACD_API_KEY=your-key -- npx -y https://github.com/maxencelobry/mcp-acd/releases/latest/download/mcp-acd.tgz
+   ```
+2. Start `copilot` and ask your question.
 
 ### Codex
 
-In `~/.codex/config.toml`:
+1. Run this in a terminal, with your own address and key:
 
-```toml
-[mcp_servers.acd]
-command = "npx"
-args = ["-y", "https://github.com/maxencelobry/mcp-acd/releases/download/v0.2.0/mcp-acd.tgz"]
-tool_timeout_sec = 180
+   ```
+   codex mcp add acd --env ACD_URL=https://isuite.your-firm.fr/cnx1225 --env ACD_API_KEY=your-key -- npx -y https://github.com/maxencelobry/mcp-acd/releases/latest/download/mcp-acd.tgz
+   ```
+2. Start `codex` and ask your question.
 
-[mcp_servers.acd.env]
-ACD_URL = "https://isuite.your-firm.fr/cnx1225"
-ACD_API_KEY = "your-key"
-```
+A long analysis can take over a minute on a big file. If Codex gives up, add `tool_timeout_sec = 180` under `[mcp_servers.acd]` in `~/.codex/config.toml`.
 
-### Cursor, Gemini CLI and most others
+### Cursor
 
-In `~/.cursor/mcp.json`, `~/.gemini/settings.json`, or your client's own file:
+1. Click **[Install in Cursor](https://cursor.com/en/install-mcp?name=acd&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImh0dHBzOi8vZ2l0aHViLmNvbS9tYXhlbmNlbG9icnkvbWNwLWFjZC9yZWxlYXNlcy9sYXRlc3QvZG93bmxvYWQvbWNwLWFjZC50Z3oiXSwiZW52Ijp7IkFDRF9VUkwiOiJodHRwczovL2lzdWl0ZS55b3VyLWZpcm0uZnIvY254MTIyNSIsIkFDRF9BUElfS0VZIjoieW91ci1rZXkifX0%3D)**.
+2. Replace the address and the key with yours, then confirm.
 
-```json
-{
-  "mcpServers": {
-    "acd": {
-      "command": "npx",
-      "args": ["-y", "https://github.com/maxencelobry/mcp-acd/releases/download/v0.2.0/mcp-acd.tgz"],
-      "env": { "ACD_URL": "https://isuite.your-firm.fr/cnx1225", "ACD_API_KEY": "your-key" }
-    }
-  }
-}
-```
+### Gemini CLI and others
+
+1. Open your client's settings file. For Gemini CLI: `~/.gemini/settings.json`.
+2. Add this, with your own address and key:
+
+   ```json
+   {
+     "mcpServers": {
+       "acd": {
+         "command": "npx",
+         "args": [
+           "-y",
+           "https://github.com/maxencelobry/mcp-acd/releases/latest/download/mcp-acd.tgz"
+         ],
+         "env": {
+           "ACD_URL": "https://isuite.your-firm.fr/cnx1225",
+           "ACD_API_KEY": "your-key"
+         }
+       }
+     }
+   }
+   ```
+3. Restart it.
 
 These files hold your key in plain text: never share or commit them.
 
-## Online
+### Check that it works
 
-You run one server per firm, on a machine that stays on and has an `https` address.
+Ask: *"Which fiscal years are in my ACD file?"* You should get dates from your own books.
+
+---
+
+## In the browser
+
+ChatGPT, Mistral and the others below cannot start a program on your computer. Your firm needs its own small server, set up **once**. After that, each person only signs in.
+
+### Step 1: start the server
+
+You need a machine that stays on, with an `https` address.
 
 > **Anyone holding the access key can read the accounting this server opens.** Use a long random key, start with one client file, and leave writing off until you need it.
 
-### 1. Start the server
+1. Create a file named `.env`:
 
-| Variable | Meaning |
-|---|---|
-| `ACD_PUBLIC_URL` | The `https` address people reach it at, such as `https://acd.your-firm.fr` |
-| `ACD_ACCESS_KEY` | A secret of at least 24 characters, asked when an assistant connects |
-| `HOST`, `PORT` | Where it listens: `127.0.0.1` and `3000` by default |
+   ```
+   ACD_URL=https://isuite.your-firm.fr/cnx1225
+   ACD_API_KEY=your-key
+   ACD_PUBLIC_URL=https://acd.your-firm.fr
+   ACD_ACCESS_KEY=a-long-random-secret-of-24-characters-or-more
+   ```
+2. Start it with Docker:
 
-Put them in a file named `.env` with your `ACD_URL` and `ACD_API_KEY`, then:
+   ```
+   docker build -t mcp-acd https://github.com/maxencelobry/mcp-acd.git
+   docker run -d --restart unless-stopped --env-file .env -p 127.0.0.1:3000:3000 mcp-acd
+   ```
+3. Put HTTPS in front. With [Caddy](https://caddyserver.com), this is the whole configuration:
 
-```
-docker build -t mcp-acd https://github.com/maxencelobry/mcp-acd.git
-docker run -d --restart unless-stopped --env-file .env -p 127.0.0.1:3000:3000 mcp-acd
-```
+   ```
+   acd.your-firm.fr {
+     reverse_proxy 127.0.0.1:3000
+   }
+   ```
+4. Open `https://acd.your-firm.fr`. The page should say *mcp-acd is running*.
 
-Without Docker, download `mcp-acd.mjs` from the [latest release](https://github.com/maxencelobry/mcp-acd/releases/latest) and run:
+<details><summary>Without Docker, and other details</summary>
 
-```
-node --env-file=.env mcp-acd.mjs --http
-```
+Download `mcp-acd.mjs` from the [latest release](https://github.com/maxencelobry/mcp-acd/releases/latest), then run `node --env-file=.env mcp-acd.mjs --http`.
 
-Then put an HTTPS proxy in front. With Caddy, this is the whole configuration:
-
-```
-acd.your-firm.fr {
-  reverse_proxy 127.0.0.1:3000
-}
-```
+`HOST` and `PORT` set where it listens, `127.0.0.1` and `3000` by default.
 
 Run a single process: write confirmations are kept in memory, so serverless hosting does not fit.
-
-### 2. Connect the assistant
-
-The address to give is `https://acd.your-firm.fr/mcp`.
-
-| Assistant | Where | Sign-in |
-|---|---|---|
-| **ChatGPT** | Turn on developer mode, then *Add custom MCP server* ([guide](https://developers.openai.com/api/docs/guides/developer-mode)) | OAuth |
-| **Mistral** | *Connectors › Add Connector*, as an administrator ([guide](https://docs.mistral.ai/le-chat/knowledge-integrations/connectors/mcp-connectors)) | detected automatically |
-| **Microsoft Copilot Studio** | Add an MCP server to your agent ([guide](https://learn.microsoft.com/en-us/microsoft-copilot-studio/mcp-add-existing-server-to-agent)) | OAuth 2.0 with dynamic discovery, or API key in the header `X-API-Key` |
-| **Claude on the web** | *Connectors › Add custom connector* ([guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)) | OAuth |
-
-With OAuth, a page of your own server opens: type the access key there, once. Menus and the plans that include custom servers change often, so the linked guides have the last word.
 
 Reports and exports come back as a download link that works for one hour.
 
 To cut everyone off, change `ACD_ACCESS_KEY` and restart.
+
+</details>
+
+### Step 2: add it to your assistant
+
+The address to give is always `https://acd.your-firm.fr/mcp`.
+
+#### ChatGPT
+
+Custom servers are for ChatGPT Business, Enterprise and Edu, and an administrator adds them ([OpenAI's guide](https://help.openai.com/en/articles/12584461-developer-mode-apps-and-full-mcp-connectors-in-chatgpt-beta)).
+
+1. Open **Plugins**, select **+**, then **Add custom MCP server**.
+2. Name it `ACD` and paste the address under **Server URL**.
+3. Choose **OAuth**, read the warning, then select **Create as a plugin**.
+4. A page of your own server opens. Type the access key.
+5. Install the plugin, then ask your question in a new chat.
+
+#### Mistral
+
+An administrator does this ([Mistral's guide](https://docs.mistral.ai/le-chat/knowledge-integrations/connectors/mcp-connectors)).
+
+1. Open **Connectors**, select **+ Add Connector**, then the **Custom MCP Connector** tab.
+2. Name it `ACD`, without spaces, and paste the address.
+3. Select **Connect** and type the access key on the page that opens.
+
+#### Microsoft Copilot Studio
+
+This gives you an agent to use in Microsoft 365 ([Microsoft's guide](https://learn.microsoft.com/en-us/microsoft-copilot-studio/mcp-add-existing-server-to-agent)).
+
+1. Open your agent, then **Tools › Add a tool › New tool › Model Context Protocol**.
+2. Fill in the name, a short description and the address.
+3. Choose **API key**, type **Header**, and name it `X-API-Key`.
+4. Select **Create**, then create the connection with your access key.
+
+#### Claude on the web
+
+([Anthropic's guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp))
+
+1. Open **Connectors**, then **Add custom connector**.
+2. Paste the address and confirm.
+3. Select **Connect** and type the access key on the page that opens.
+
+Menus change often. If a name differs, the guide linked above has the last word.

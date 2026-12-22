@@ -98,7 +98,8 @@ export function createHttpApp({ accessKey, publicUrl }, { acd, createServer }) {
     if (basic && req.body && !req.body.client_id) { const [id, secret] = Buffer.from(basic, 'base64').toString('utf8').split(':').map(x => { try { return decodeURIComponent(x); } catch { return x; } }); Object.assign(req.body, { client_id: id, client_secret: secret }); }
     next();
   });
-  app.use(mcpAuthRouter({ provider, issuerUrl: new URL(publicUrl), resourceServerUrl: new URL('/mcp', publicUrl), resourceName: 'ACD (mcp-acd)', clientRegistrationOptions: { clientIdGeneration: false, clientSecretExpirySeconds: 0 } }));
+  app.use(mcpAuthRouter({ provider, issuerUrl: new URL(publicUrl), resourceServerUrl: new URL('/mcp', publicUrl), resourceName: 'ACD (mcp-acd)', scopesSupported: ['offline_access'], // ChatGPT stays signed in only when this is announced
+    clientRegistrationOptions: { clientIdGeneration: false, clientSecretExpirySeconds: 0 } }));
 
   app.post('/approve', express.urlencoded({ extended: false, limit: '20kb' }), async (req, res) => {
     const r = open('request', req.body?.request);
