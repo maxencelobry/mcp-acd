@@ -74,6 +74,13 @@ const ownAccess = ({ accessKey }, acd, link) => ({
   slowDown: () => false,
 });
 
+/** Who is trying: an address, or for IPv6 its first half, since one subscriber holds all the others. */
+export function sender(ip = '') {
+  if (!ip.includes(':') || ip.includes('.')) return ip;
+  const [a, b] = ip.split('::').map(x => (x ? x.split(':') : [])), all = b ? [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b] : a;
+  return all.slice(0, 4).map(x => parseInt(x, 16).toString(16)).join(':');
+}
+
 /** `createServer` makes one MCP server. `acd` is the firm's client; a hosted server gives `access` instead (hosted.js). */
 export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createServer }) {
   const { sign, open, mac } = sealer(secret ?? accessKey), usedCodes = new Map(), attempts = new Map();
@@ -87,7 +94,7 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
 <form method="post" action="/approve"><input type="hidden" name="request" value="${esc(request)}"><label for="k">Access key</label><input id="k" name="key" type="password" autocomplete="off" required autofocus>${error ? `<p class="bad" role="alert">${esc(error)}</p>` : ''}<button>Connect</button></form>`);
   };
   const notice = (title, text) => (door.hosted ? hostedPages.notice(title, text) : page(title, `<h1>${esc(title)}</h1><p>${esc(text)}</p>`));
-  const html = (res, status, body) => res.status(status).set({ 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'", 'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store, no-transform' }).type('html').send(body);
+  const html = (res, status, body) => res.status(status).set({ 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:; frame-ancestors 'none'; base-uri 'none'", 'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store, no-transform' }).type('html').send(body);
 
   const tokens = (clientId, grant) => ({ access_token: sign('access', { clientId, grant }, HOUR), refresh_token: sign('refresh', { clientId, grant }, 90 * 24 * HOUR), token_type: 'bearer', expires_in: HOUR });
   const readCode = (client, code) => { const c = open('code', code); if (!c || c.clientId !== client.client_id) throw new InvalidGrantError('Invalid or expired code'); return c; };
@@ -150,13 +157,13 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
     const body = req.body ?? {}, r = open('request', body.request);
     if (!r) return html(res, 400, door.hosted ? notice('Cette page a expiré', 'Relancez la connexion depuis votre assistant.') : notice('This page has expired', 'Start the connection again from your assistant.'));
     for (const [ip, a] of attempts) if (a.since < now() - 600) attempts.delete(ip);
-    const mine = attempts.get(req.ip) ?? { since: now(), n: 0 };
+    const from = sender(req.ip), mine = attempts.get(from) ?? { since: now(), n: 0 };
     if (mine.n >= 10) return html(res, 429, consent(body.request, door.hosted ? 'Trop d’essais. Attendez dix minutes.' : 'Too many attempts. Wait ten minutes.', body));
-    attempts.set(req.ip, mine);
+    attempts.set(from, mine);
     mine.n++;
     let grant;
     try { grant = await door.enter(body); } catch (e) { return html(res, 401, consent(body.request, e instanceof AcdError ? e.message : 'Error', body)); }
-    attempts.delete(req.ip);
+    mine.n--; // a success is no failure, and does not wipe the failures before it either
     const to = new URL(r.redirectUri);
     to.searchParams.set('code', sign('code', { id: randomUUID(), clientId: r.clientId, redirectUri: r.redirectUri, challenge: r.challenge, grant }, 300));
     if (r.state !== undefined) to.searchParams.set('state', r.state);
@@ -179,12 +186,16 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
   });
 
   let running = 0;
-  app.post('/mcp', signedIn, express.json({ limit: '2mb' }), async (req, res) => {
-    const busy = running >= 60;
-    if (busy || door.slowDown(req.grant)) return res.status(busy ? 503 : 429).set('retry-after', '30').json({ jsonrpc: '2.0', id: null, error: { code: -32002, message: 'Too many requests at once. Try again in a moment.' } });
+  app.post('/mcp', signedIn, express.json({ limit: door.hosted ? '200kb' : '2mb' }), async (req, res) => {
+    // One message per request, as the protocol now has it: a list of a hundred would count as one.
+    if (door.hosted && Array.isArray(req.body)) return res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Send one message at a time.' } });
+    const slow = door.slowDown(req.grant), task = !slow && door.task?.(req.grant), busy = door.task ? !slow && !task : running >= 60;
+    if (busy || slow) return res.status(busy ? 503 : 429).set('retry-after', '30').json({ jsonrpc: '2.0', id: null, error: { code: -32002, message: 'Too many requests at once. Try again in a moment.' } });
     running++;
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true }), server = createServer(door.acd(req.grant, publicUrl));
-    res.on('close', () => { running--; transport.close(); server.close(); });
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true }), server = createServer(door.acd(req.grant, publicUrl, task));
+    // Past its time the request gets its answer from the tools; a request that was cancelled never would.
+    const last = task && setTimeout(() => (res.headersSent ? res.destroy() : res.status(504).json({ jsonrpc: '2.0', id: null, error: { code: -32003, message: 'This took too long.' } })), task.time + 3000);
+    res.on('close', () => { running--; if (task) { clearTimeout(last); task.end(); } transport.close(); server.close(); });
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
   });

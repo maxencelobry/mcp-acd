@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "mcp-acd",
   "display_name": "ACD i-Suite Expert (unofficial)",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Analyse, review and keep ACD (i-Suite Expert) accounting files from Claude. Unofficial.",
   "long_description": "Financial analysis, file review, portfolio scan, client reports, ledgers, VAT, FEC and, if you allow it, booking entries. Runs on your computer. What the assistant reads is sent to its provider with your account. Independent project, not affiliated with ACD.",
   "author": {

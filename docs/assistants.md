@@ -15,7 +15,7 @@ Find yours, then follow its steps.
 **Before you start**, have two things ready:
 
 1. Your ACD address with its connection reference, such as `https://isuite.your-firm.fr/cnx1225`.
-2. An API key, created in ACD's client portal: *profil › Mes clés API*.
+2. An API key, created in ACD's client portal: *profil › Mes clés API*. It opens one client file. For the whole firm, use an [API user](../README.md#which-access-to-use): set `ACD_USER` and `ACD_PASSWORD` instead of `ACD_API_KEY`.
 
 Except for Claude Desktop, the computer also needs [Node.js](https://nodejs.org) 20.10 or later.
 
@@ -201,7 +201,7 @@ ACD_SECRET=the-output-of-openssl-rand-base64-48
 ACD_FIRMS=/etc/mcp-acd/firms.json
 ```
 
-- `node scripts/firm.mjs firms.json add "Firm name"` prints the firm's access code, once. `remove <id>` cuts it off at once.
+- `node scripts/firm.mjs firms.json add "Firm name"` prints the firm's access code, once. Add the firm's ACD address after the name, and the code opens that ACD only. `remove <id>` cuts it off at once.
 - Each person types the firm's code, the ACD address and an ACD access on the sign-in page. That access travels encrypted (AES-256-GCM) inside the assistant's token, and is never written to disk.
 - The server refuses private addresses and redirects, and only sends people back to known assistants.
 - Put HTTPS directly in front of it. If a proxy stands in between, check that it also speaks HTTPS to your server.

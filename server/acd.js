@@ -14,6 +14,10 @@ export const CATALOG = catalog;
 /** An error whose message can be shown as it is: it never holds a password, a key or the server's address. */
 export class AcdError extends Error {}
 
+// With an API user, ACD answers for the client file opened last, by whoever asked last. Only what belongs to the whole
+// firm may be asked without naming one: a colleague's file would come back otherwise.
+const WHOLE_FIRM = /^[A-Z]+ \/v\d\/(dossiers|cabinets|collaborateurs|activites|formes_juridiques|genres|titres|prestations|missions|plannings|factures|correspondants|relations)(\/|$)/;
+
 // Claude Desktop leaves "${user_config.x}" untouched when an optional setting is empty.
 const setting = v => (v && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : '');
 
@@ -49,26 +53,51 @@ const acdMessage = data => {
 
 export function createClient(config, { fetch: send = fetch, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
   let uuid = null, current = null, refused = null;
-  let queue = Promise.resolve();
-  const oneByOne = task => { const r = queue.then(task); queue = r.catch(() => {}); return r; };
 
-  async function http(method, path, { body, form, headers, retry }) {
+  // One at a time. A question whose asker has left gives its place up at once, instead of waiting behind a slow server.
+  const line = [];
+  let busy = false;
+  const next = async () => {
+    if (busy || !line.length) return;
+    busy = true;
+    const turn = line.shift();
+    turn.leave();
+    try { turn.yes(await turn.job()); } catch (e) { turn.no(e); }
+    busy = false;
+    next();
+  };
+  const stopped = () => new AcdError('This took too long and was stopped. Ask for less at once: one client file, or a shorter period.');
+  const oneByOne = (job, signal) => new Promise((yes, no) => {
+    if (signal?.aborted) return no(stopped());
+    const quit = () => { line.splice(line.indexOf(turn), 1); no(stopped()); }, turn = { job, yes, no, leave: () => signal?.removeEventListener('abort', quit) };
+    signal?.addEventListener('abort', quit);
+    line.push(turn);
+    next();
+  });
+
+  // `task` comes from the shared server only (hosted.js): who is waiting for the answer, and how much they may read.
+  // `whole` is for a request that must not be cut halfway: ACD could apply it after the next one.
+  async function http(method, path, { body, form, headers, retry, raw, task, whole }) {
     for (let attempt = 0; ; attempt++) {
       let r, bytes;
+      if (task?.signal.aborted) throw stopped();
       try {
         r = await send(config.base + path, {
           method,
           headers: { accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
           body: form ?? (body === undefined ? undefined : JSON.stringify(body)),
           redirect: 'error', // the key never follows a redirect to another address
-          signal: AbortSignal.timeout(form ? 120_000 : 30_000),
+          signal: AbortSignal.any([AbortSignal.timeout(form ? 120_000 : 30_000), ...(task && !whole ? [task.signal] : [])]),
+          max: (raw ? 25 : 12) * 1024 * 1024, // read by publicFetch only
         });
         bytes = Buffer.from(await r.arrayBuffer());
       } catch {
+        if (task?.signal.aborted) throw stopped();
         if (retry && attempt < 2) { await sleep(1000 * (attempt + 1)); continue; }
         // A write that got no answer may still have gone through: sending it again could book it twice.
         throw new AcdError(retry ? 'The ACD server does not answer. Check the address, or try again in a moment.' : 'ACD did not answer, so it is unknown whether this was written. Read the data back before trying again.');
       }
+      task?.take(bytes.length);
       const text = /json|text/.test(r.headers.get('content-type') ?? '') ? bytes.toString('utf8') : '';
       let data = null;
       try { data = text ? JSON.parse(text) : null; } catch { data = text.slice(0, 500); }
@@ -91,24 +120,28 @@ export function createClient(config, { fetch: send = fetch, sleep = ms => new Pr
     current = null;
   }
 
+  const mustName = (operation, dossier) => { if (!config.key && !dossier && !WHOLE_FIRM.test(operation)) throw new AcdError('Which client file? Give its code in "dossier", or look it up with list_client_files.'); };
+
   /** One operation of the catalogue. `raw` gives the bytes back, for a file. */
-  const call = (operation, { dossier, params, query, body, form, raw } = {}) => {
+  const call = (operation, { dossier, params, query, body, form, raw, task } = {}) => {
     const known = Object.hasOwn(CATALOG, operation) && CATALOG[operation];
     if (!known) throw new AcdError(`Not an operation this server may call: ${operation}`);
     if (known.write && !config.write) throw new AcdError('Writing is switched off. Turn on "Allow writing" in the settings (ACD_WRITE=true), then restart.');
+    mustName(operation, dossier);
     const path = buildPath(operation, params, query), method = operation.split(' ')[0];
     return oneByOne(async () => {
       for (let attempt = 0; ; attempt++) {
         if (!config.key) {
           if (!uuid) await logIn();
           if (dossier && dossier !== current) {
-            const s = await http('POST', '/v1/sessions/dossier', { body: dossier, headers: { UUID: uuid }, retry: true });
+            current = null; // unknown until ACD answers
+            const s = await http('POST', '/v1/sessions/dossier', { body: dossier, headers: { UUID: uuid }, retry: true, task, whole: true });
             if (s.status === 401 && attempt === 0) { uuid = null; continue; } // the session expired
-            if (s.status !== 200) { current = null; throw new AcdError(`Client file "${dossier}" was not found, or this access cannot see it.`); }
+            if (s.status !== 200) throw new AcdError(`Client file "${dossier}" was not found, or this access cannot see it.`);
             current = dossier;
           }
         }
-        const r = await http(method, path, { body, form, headers: config.key ? { 'X-API-KEY': config.key } : { UUID: uuid }, retry: !known.write });
+        const r = await http(method, path, { body, form, headers: config.key ? { 'X-API-KEY': config.key } : { UUID: uuid }, retry: !known.write, raw, task });
         if (raw && r.status === 200) return { bytes: r.bytes, headers: r.headers };
         if (r.status === 200 || r.status === 201) {
           // ACD can answer 200 and still have refused the entry: codeRetour and the error list say so.
@@ -124,8 +157,8 @@ export function createClient(config, { fetch: send = fetch, sleep = ms => new Pr
         if (!known.write && r.status === 400 && /date/i.test(r.text)) throw new AcdError('ACD refuses this period for this client file.');
         throw new AcdError(`ACD refused ${operation} (HTTP ${r.status}). ${/<html/i.test(r.text) ? '' : acdMessage(r.data)}`.trim());
       }
-    });
+    }, task?.signal);
   };
 
-  return { call, singleFile: Boolean(config.key), canWrite: config.write, folder: config.folder };
+  return { call, mustName, singleFile: Boolean(config.key), canWrite: config.write, folder: config.folder };
 }

@@ -1,6 +1,6 @@
 // The heavy analysis, done here rather than by the model: a small model then gets the same figures as a large one, and
 // only has to explain them. Accounts follow the French chart of accounts (plan comptable général).
-import { clientFiles, comparePeriods, day, defaultYear, fiscalYears, chain, inClass, ledgerLines, openInvoices, possibleDuplicates, round, sum, today, trialBalance, vatReturns } from './accounting.js';
+import { clientFiles, comparePeriods, day, defaultYear, fiscalYears, chain, groupBy, inClass, ledgerLines, openInvoices, possibleDuplicates, round, sum, today, trialBalance, vatReturns } from './accounting.js';
 import { AcdError } from './acd.js';
 
 /** The same client, answering a reading it already made from memory: one analysis asks for the same ledgers many times. */
@@ -14,7 +14,7 @@ export function remember(acd) {
 }
 
 const monthEnd = m => new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0)).toISOString().slice(0, 10);
-const monthsOf = (from, to) => { const out = []; for (let m = from.slice(0, 7); m <= to.slice(0, 7);) { out.push(m); const [y, n] = m.split('-').map(Number); m = n === 12 ? `${y + 1}-01` : `${y}-${String(n + 1).padStart(2, '0')}`; } return out; };
+const monthsOf = (from, to) => { const out = []; for (let m = from.slice(0, 7); m <= to.slice(0, 7) && out.length < 36;) { out.push(m); const [y, n] = m.split('-').map(Number); m = n === 12 ? `${y + 1}-01` : `${y}-${String(n + 1).padStart(2, '0')}`; } return out; };
 const yearBefore = d => { const y = Number(d.slice(0, 4)) - 1, m = d.slice(0, 7); return d === monthEnd(m) ? monthEnd(`${y}${m.slice(4)}`) : `${y}${d.slice(4)}`; };
 const isOpening = l => l.journal === 'AN';
 
@@ -157,10 +157,10 @@ export async function review(source, dossier, { date } = {}) {
     if (d.toCheck.length) add('high', 'Possible duplicate supplier invoices', risk, `${d.toCheck.length} group(s) of identical amounts for the same supplier.`, d.toCheck.slice(0, EVIDENCE).map(g => ({ supplier: g.supplier, account: g.account, amount: g.amount, times: g.count, clue: g.clue, pieces: [...new Set(g.entries.map(e => e.piece))], dates: [...new Set(g.entries.map(e => e.date))] })), 'Open the documents: an invoice split over several lines also shows up here.');
   });
   await check('missing months in regular expenses', () => {
-    const months = monthsOf(year.start, to), gaps = [];
+    // A month still running is not missing anything: salaries come on the 28th, subscriptions on the 25th.
+    const months = monthsOf(year.start, to).filter(m => monthEnd(m) <= to), gaps = [];
     if (months.length >= 6) for (const prefix of ['6061', '613', '616', '6226', '626', '627', '641', '645', '70']) {
-      const by = new Map();
-      for (const l of lines.filter(x => x.account.startsWith(prefix))) by.set(l.account, [...(by.get(l.account) ?? []), l]);
+      const by = groupBy(lines.filter(x => x.account.startsWith(prefix)), l => l.account);
       for (const [account, ls] of by) {
         const present = new Set(ls.map(l => l.date.slice(0, 7))), missing = months.filter(m => !present.has(m));
         if (missing.length && missing.length <= Math.max(1, Math.floor(months.length / 5))) gaps.push({ account, name: ls[0].accountName, missing, usualMonth: round(median([...present].map(m => Math.abs(sum(ls.filter(l => l.date.startsWith(m)), l => l.debit - l.credit))))) });
@@ -174,8 +174,7 @@ export async function review(source, dossier, { date } = {}) {
   });
   await check('fines and penalties', () => { const l = lines.filter(x => /^(6711|6712|658)/.test(x.account) && x.debit && /amende|p[ée]nal|major|contravention/i.test(`${x.label} ${x.accountName}`)); if (l.length) add('low', 'Fines and penalties', sum(l, x => x.debit), `${l.length} line(s) of fines or penalties.`, l.slice(0, EVIDENCE).map(show), 'Often not deductible: check the tax return add-back.'); });
   await check('unusual amounts', () => {
-    const by = new Map(), odd = [];
-    for (const l of lines.filter(x => /^6(0|1|2)/.test(x.account) && x.debit)) by.set(l.account, [...(by.get(l.account) ?? []), l]);
+    const by = groupBy(lines.filter(x => /^6(0|1|2)/.test(x.account) && x.debit), l => l.account), odd = [];
     for (const ls of by.values()) if (ls.length >= 8) { const m = median(ls.map(l => l.debit)); for (const l of ls) if (l.debit > 1000 && l.debit > 8 * m) odd.push({ ...show(l), usual: round(m) }); }
     if (odd.length) add('low', 'Amounts far above the usual', sum(odd, x => x.debit), `${odd.length} line(s) more than 8 times the usual amount of their account.`, odd.sort((a, b) => b.debit - a.debit).slice(0, EVIDENCE), 'Typing error, yearly invoice, or an exceptional purchase to explain.');
   });

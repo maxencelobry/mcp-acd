@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { openItems, split } from '../server/accounting.js';
+import { day, openItems, possibleDuplicates, split } from '../server/accounting.js';
 import { CATALOG, createClient, readConfig } from '../server/acd.js';
 import { createServer } from '../server/index.js';
 
@@ -168,6 +168,24 @@ test('an API user: the dossier is set before each read, an expired session is re
   assert.equal(bad.sent.length, 1);
 });
 
+test('an API user must name the client file: the last one opened may be a colleague’s', async () => {
+  const s = await start({ env: { ACD_API_KEY: '', ACD_USER: 'u', ACD_PASSWORD: 'p' }, answers: { '/v1/authentification': () => reply(200, { UUID: 'S' }), '/v1/cabinets': () => reply(200, [{ Code: 'C1' }]) } });
+  assert.match((await s.call('read_operation', { operation: 'GET /v1/compta/journal' })).text, /Which client file/);
+  assert.match((await s.call('write_operation', { operation: 'POST /v1/compta/tiers', body: {} })).text, /Which client file/);
+  assert.equal(s.sent.length, 0);
+  assert.deepEqual((await s.call('read_operation', { operation: 'GET /v1/cabinets' })).data, [{ Code: 'C1' }]);
+});
+
+test('an impossible date is no date, and a large account does not freeze the server', async () => {
+  for (const no of ['2025-13-01', '2025-02-30', '31/02/2025', '0000-00-00', '', null, 'x']) assert.equal(day(no), null, String(no));
+  assert.deepEqual([day('29/02/2024'), day('2025-12-31T00:00:00')], ['2024-02-29', '2025-12-31']);
+  const started = performance.now(), n = 60_000;
+  openItems(Array.from({ length: n }, (_, i) => ({ account: 'CDIVERS', accountName: '', date: '2026-03-01', journal: 'VE', piece: String(i), label: '', debit: 10, credit: 0, lettering: '', dueDates: [] })), 'debit');
+  const acd = { call: async op => (/exercices/.test(op) ? [{ DateDebut: '2026-01-01', DateFin: '2026-12-31', Courant: 1 }] : /comptes/.test(op) ? [{ Code: 'F' }] : Array.from({ length: n }, (_, i) => ({ Cpt: 'F', DteEcr: '2026-03-01', Jnl: 'AC', Piece: `p${i}`, CreE: 100 }))) };
+  await possibleDuplicates(acd, undefined, {});
+  assert.ok(performance.now() - started < 6000, 'copying each group for every line took half a minute');
+});
+
 test('a write names one dossier only', async () => {
   const s = await start({ env: { ACD_API_KEY: '', ACD_USER: 'u', ACD_PASSWORD: 'p' }, answers: { '/v1/authentification': () => reply(200, { UUID: 'S' }) } });
   assert.match((await s.call('write_operation', { dossier: 'A', operation: 'POST /v1/compta/tiers', query: { codeDossier: 'B' }, body: {} })).text, /names client file B/);
@@ -215,6 +233,13 @@ test('the review finds what was planted, and stays quiet on clean books', async 
     book('FDUPONT', '2025-05-02', 0, 120, { Piece: 'X1' }), book('FDUPONT', '2025-05-02', 0, 120, { Piece: 'X1' }));
   const topics = (await (await company(planted)).call('review_file')).data.findings.map(f => f.topic);
   for (const t of ['Suspense accounts not cleared', 'Shareholder current account overdrawn', 'Cash box below zero', 'A month is missing', 'Possible duplicate supplier invoices', 'Supplier invoices over 90 days late']) assert.ok(topics.includes(t), t);
+});
+
+test('the month still running is not a missing month', async () => {
+  const lines = months.slice(0, 8).flatMap(m => [book('70600000', `2025-${m}-10`, 0, 1000), ...(m === '08' ? [] : [book('61300000', `2025-${m}-28`, 300, 0)])]), s = await company(lines);
+  const missing = async date => (await s.call('review_file', { date })).data.findings.some(f => f.topic === 'A month is missing');
+  assert.equal(await missing('2025-08-20'), false);
+  assert.equal(await missing('2025-08-31'), true);
 });
 
 test('the portfolio scan and the client report', async () => {

@@ -23953,14 +23953,14 @@ var require_object_inspect = __commonJS({
         numeric = typeof value[k] === "number" || typeof value[k] === "bigint";
       }
       var grouped = [];
-      for (var row = 0; row < outputLength; row += columns2) {
-        var max = $min(row + columns2, outputLength);
+      for (var row2 = 0; row2 < outputLength; row2 += columns2) {
+        var max = $min(row2 + columns2, outputLength);
         var str = "";
-        var col = row;
+        var col = row2;
         for (; col < max - 1; col++) {
-          str += padTo(entries[col] + ", ", maxLineLength[col - row] + (entries[col].length - dataLen[col]), numeric);
+          str += padTo(entries[col] + ", ", maxLineLength[col - row2] + (entries[col].length - dataLen[col]), numeric);
         }
-        var lastPadding = maxLineLength[col - row] + (entries[col].length - dataLen[col]) - separatorSpace;
+        var lastPadding = maxLineLength[col - row2] + (entries[col].length - dataLen[col]) - separatorSpace;
         str += numeric ? padTo(entries[col], lastPadding, true) : entries[col];
         grouped.push(str);
       }
@@ -64783,6 +64783,7 @@ var catalog_default = {
 var CATALOG = catalog_default;
 var AcdError = class extends Error {
 };
+var WHOLE_FIRM = /^[A-Z]+ \/v\d\/(dossiers|cabinets|collaborateurs|activites|formes_juridiques|genres|titres|prestations|missions|plannings|factures|correspondants|relations)(\/|$)/;
 var setting = (v) => v && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : "";
 function readConfig(env = process.env) {
   const url2 = setting(env.ACD_URL), key = setting(env.ACD_API_KEY), user = setting(env.ACD_USER), password = setting(env.ACD_PASSWORD);
@@ -64816,16 +64817,36 @@ var acdMessage = (data) => {
 };
 function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   let uuid3 = null, current = null, refused = null;
-  let queue = Promise.resolve();
-  const oneByOne = (task) => {
-    const r = queue.then(task);
-    queue = r.catch(() => {
-    });
-    return r;
+  const line = [];
+  let busy = false;
+  const next = async () => {
+    if (busy || !line.length) return;
+    busy = true;
+    const turn = line.shift();
+    turn.leave();
+    try {
+      turn.yes(await turn.job());
+    } catch (e) {
+      turn.no(e);
+    }
+    busy = false;
+    next();
   };
-  async function http(method, path, { body, form, headers, retry }) {
+  const stopped = () => new AcdError("This took too long and was stopped. Ask for less at once: one client file, or a shorter period.");
+  const oneByOne = (job, signal) => new Promise((yes, no) => {
+    if (signal?.aborted) return no(stopped());
+    const quit = () => {
+      line.splice(line.indexOf(turn), 1);
+      no(stopped());
+    }, turn = { job, yes, no, leave: () => signal?.removeEventListener("abort", quit) };
+    signal?.addEventListener("abort", quit);
+    line.push(turn);
+    next();
+  });
+  async function http(method, path, { body, form, headers, retry, raw, task, whole }) {
     for (let attempt = 0; ; attempt++) {
       let r, bytes;
+      if (task?.signal.aborted) throw stopped();
       try {
         r = await send(config2.base + path, {
           method,
@@ -64833,16 +64854,20 @@ function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promis
           body: form ?? (body === void 0 ? void 0 : JSON.stringify(body)),
           redirect: "error",
           // the key never follows a redirect to another address
-          signal: AbortSignal.timeout(form ? 12e4 : 3e4)
+          signal: AbortSignal.any([AbortSignal.timeout(form ? 12e4 : 3e4), ...task && !whole ? [task.signal] : []]),
+          max: (raw ? 25 : 12) * 1024 * 1024
+          // read by publicFetch only
         });
         bytes = Buffer.from(await r.arrayBuffer());
       } catch {
+        if (task?.signal.aborted) throw stopped();
         if (retry && attempt < 2) {
           await sleep(1e3 * (attempt + 1));
           continue;
         }
         throw new AcdError(retry ? "The ACD server does not answer. Check the address, or try again in a moment." : "ACD did not answer, so it is unknown whether this was written. Read the data back before trying again.");
       }
+      task?.take(bytes.length);
       const text = /json|text/.test(r.headers.get("content-type") ?? "") ? bytes.toString("utf8") : "";
       let data = null;
       try {
@@ -64869,29 +64894,31 @@ function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promis
     uuid3 = r.data.UUID;
     current = null;
   }
-  const call = (operation, { dossier: dossier2, params, query, body, form, raw } = {}) => {
+  const mustName = (operation, dossier2) => {
+    if (!config2.key && !dossier2 && !WHOLE_FIRM.test(operation)) throw new AcdError('Which client file? Give its code in "dossier", or look it up with list_client_files.');
+  };
+  const call = (operation, { dossier: dossier2, params, query, body, form, raw, task } = {}) => {
     const known = Object.hasOwn(CATALOG, operation) && CATALOG[operation];
     if (!known) throw new AcdError(`Not an operation this server may call: ${operation}`);
     if (known.write && !config2.write) throw new AcdError('Writing is switched off. Turn on "Allow writing" in the settings (ACD_WRITE=true), then restart.');
+    mustName(operation, dossier2);
     const path = buildPath(operation, params, query), method = operation.split(" ")[0];
     return oneByOne(async () => {
       for (let attempt = 0; ; attempt++) {
         if (!config2.key) {
           if (!uuid3) await logIn();
           if (dossier2 && dossier2 !== current) {
-            const s = await http("POST", "/v1/sessions/dossier", { body: dossier2, headers: { UUID: uuid3 }, retry: true });
+            current = null;
+            const s = await http("POST", "/v1/sessions/dossier", { body: dossier2, headers: { UUID: uuid3 }, retry: true, task, whole: true });
             if (s.status === 401 && attempt === 0) {
               uuid3 = null;
               continue;
             }
-            if (s.status !== 200) {
-              current = null;
-              throw new AcdError(`Client file "${dossier2}" was not found, or this access cannot see it.`);
-            }
+            if (s.status !== 200) throw new AcdError(`Client file "${dossier2}" was not found, or this access cannot see it.`);
             current = dossier2;
           }
         }
-        const r = await http(method, path, { body, form, headers: config2.key ? { "X-API-KEY": config2.key } : { UUID: uuid3 }, retry: !known.write });
+        const r = await http(method, path, { body, form, headers: config2.key ? { "X-API-KEY": config2.key } : { UUID: uuid3 }, retry: !known.write, raw, task });
         if (raw && r.status === 200) return { bytes: r.bytes, headers: r.headers };
         if (r.status === 200 || r.status === 201) {
           if (known.write && [r.data?.listeErreurs, r.data?.Erreurs].flat().filter(Boolean).length) throw new AcdError(`ACD refused: ${acdMessage(r.data)}`);
@@ -64909,9 +64936,9 @@ function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promis
         if (!known.write && r.status === 400 && /date/i.test(r.text)) throw new AcdError("ACD refuses this period for this client file.");
         throw new AcdError(`ACD refused ${operation} (HTTP ${r.status}). ${/<html/i.test(r.text) ? "" : acdMessage(r.data)}`.trim());
       }
-    });
+    }, task?.signal);
   };
-  return { call, singleFile: Boolean(config2.key), canWrite: config2.write, folder: config2.folder };
+  return { call, mustName, singleFile: Boolean(config2.key), canWrite: config2.write, folder: config2.folder };
 }
 
 // server/accounting.js
@@ -64922,8 +64949,17 @@ var LEDGERS = { general: "generaux", customers: "clients", suppliers: "fournisse
 function day(v) {
   const s = String(v ?? "");
   const fr = /^(\d{2})\/(\d{2})\/(\d{4})/.exec(s);
-  if (fr) return `${fr[3]}-${fr[2]}-${fr[1]}`;
-  return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : null;
+  const d = fr ? `${fr[3]}-${fr[2]}-${fr[1]}` : /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : "", t = Date.parse(`${d}T00:00:00Z`);
+  return t && new Date(t).toISOString().startsWith(d) ? d : null;
+}
+function groupBy(list, key) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const x of list) {
+    const k = key(x), g = groups.get(k);
+    if (g) g.push(x);
+    else groups.set(k, [x]);
+  }
+  return groups;
 }
 var today = () => new Intl.DateTimeFormat("fr-CA", { timeZone: "Europe/Paris" }).format(/* @__PURE__ */ new Date());
 var addDays = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
@@ -64982,7 +65018,10 @@ async function ledgerLines(acd, dossier2, { ledger: ledger2 = "general", prefix,
   const lines = [];
   for (const p of periods) {
     const list = await acd.call(`POST /v2/compta/grandlivre/${LEDGERS[ledger2]}`, { dossier: dossier2, body: { ...filter(p, accounts, opening), RecupererEcheances: dueDates, RecupererEcritureId: ids } }) ?? [];
-    lines.push(...list.map(entryLine).filter((x) => x.account && x.date && x.date <= p.to));
+    for (const l of list) {
+      const x = entryLine(l);
+      if (x.account && x.date && x.date <= p.to) lines.push(x);
+    }
   }
   return lines;
 }
@@ -65047,8 +65086,7 @@ function openItems(lines, invoiceSide) {
   const code = (l) => l.lettering.replace(/^\*/, ""), key = (l) => `${l.account}|${code(l)}`, groups = /* @__PURE__ */ new Map();
   for (const l of lines) if (code(l)) groups.set(key(l), (groups.get(key(l)) ?? 0) + l.debit - l.credit);
   const open2 = lines.filter((l) => !(code(l) && Math.abs(groups.get(key(l))) < 5e-3));
-  const parties = /* @__PURE__ */ new Map();
-  for (const l of open2) parties.set(l.account, [...parties.get(l.account) ?? [], l]);
+  const parties = groupBy(open2, (l) => l.account);
   const amount = (l) => invoiceSide === "credit" ? l.credit - l.debit : l.debit - l.credit;
   return [...parties].map(([account2, ls]) => {
     let paid = -ls.filter((l) => amount(l) < 0).reduce((t, l) => t + amount(l), 0);
@@ -65089,11 +65127,7 @@ async function openInvoices(acd, dossier2, { ledger: ledger2, asOf, top = 12, ea
 async function possibleDuplicates(acd, dossier2, { from, to, minimum = 50, top = 30 }) {
   const periods = split(await fiscalYears(acd, dossier2), from, to);
   const lines = (await ledgerLines(acd, dossier2, { ledger: "suppliers", periods, opening: false })).filter((l) => l.journal !== "AN" && l.credit >= minimum && l.credit > 0);
-  const groups = /* @__PURE__ */ new Map(), found = [];
-  for (const l of lines) {
-    const k = `${l.account}|${l.credit}`;
-    groups.set(k, [...groups.get(k) ?? [], l]);
-  }
+  const groups = groupBy(lines, (l) => `${l.account}|${l.credit}`), found = [];
   for (const g of groups.values()) {
     if (g.length < 2) continue;
     g.sort((x, y) => x.date.localeCompare(y.date));
@@ -65125,18 +65159,19 @@ async function clientFiles(acd, search = "", limit = 50) {
   const plain = (s) => String(s ?? "").normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").toLowerCase();
   const card = (d) => ({ code: d.Code, name: [d.Nom, d.Prenom].filter(Boolean).join(" "), siret: d.SIRET ?? "", city: d.Ville ?? "" });
   if (acd.singleFile) return { total: 1, files: [card(await acd.call("GET /v1/sessions/dossier"))], note: "An ACD API key opens a single client file." };
+  const cards = (list) => list.filter((d) => d.Genre?.Client !== false).map(card);
   let all = [];
   try {
     for (let offset = 0; offset < 2e4; offset += 500) {
       const p = await acd.call("GET /v2/dossiers", { query: { limit: 500, offset } });
-      all.push(...p.Resultats);
+      all.push(...cards(p.Resultats));
       if (offset + 500 >= p.Pagination.Total) break;
     }
   } catch {
-    all = await acd.call("GET /v1/dossiers") ?? [];
+    all = cards(await acd.call("GET /v1/dossiers") ?? []);
   }
   const words = plain(search).split(/\s+/).filter(Boolean);
-  const seen = all.filter((d) => d.Genre?.Client !== false).map(card).filter((d) => words.every((w) => plain(`${d.code} ${d.name} ${d.siret} ${d.city}`).includes(w)));
+  const seen = all.filter((d) => words.every((w) => plain(`${d.code} ${d.name} ${d.siret} ${d.city}`).includes(w)));
   return { total: seen.length, files: seen.slice(0, limit), ...seen.length > limit ? { note: `First ${limit} only: narrow the search.` } : {} };
 }
 
@@ -65152,7 +65187,7 @@ function remember(acd) {
 var monthEnd = (m) => new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0)).toISOString().slice(0, 10);
 var monthsOf = (from, to) => {
   const out = [];
-  for (let m = from.slice(0, 7); m <= to.slice(0, 7); ) {
+  for (let m = from.slice(0, 7); m <= to.slice(0, 7) && out.length < 36; ) {
     out.push(m);
     const [y, n] = m.split("-").map(Number);
     m = n === 12 ? `${y + 1}-01` : `${y}-${String(n + 1).padStart(2, "0")}`;
@@ -65314,10 +65349,9 @@ async function review(source, dossier2, { date: date6 } = {}) {
     if (d.toCheck.length) add("high", "Possible duplicate supplier invoices", risk, `${d.toCheck.length} group(s) of identical amounts for the same supplier.`, d.toCheck.slice(0, EVIDENCE).map((g) => ({ supplier: g.supplier, account: g.account, amount: g.amount, times: g.count, clue: g.clue, pieces: [...new Set(g.entries.map((e) => e.piece))], dates: [...new Set(g.entries.map((e) => e.date))] })), "Open the documents: an invoice split over several lines also shows up here.");
   });
   await check2("missing months in regular expenses", () => {
-    const months = monthsOf(year.start, to), gaps = [];
+    const months = monthsOf(year.start, to).filter((m) => monthEnd(m) <= to), gaps = [];
     if (months.length >= 6) for (const prefix of ["6061", "613", "616", "6226", "626", "627", "641", "645", "70"]) {
-      const by = /* @__PURE__ */ new Map();
-      for (const l of lines.filter((x) => x.account.startsWith(prefix))) by.set(l.account, [...by.get(l.account) ?? [], l]);
+      const by = groupBy(lines.filter((x) => x.account.startsWith(prefix)), (l) => l.account);
       for (const [account2, ls] of by) {
         const present = new Set(ls.map((l) => l.date.slice(0, 7))), missing = months.filter((m) => !present.has(m));
         if (missing.length && missing.length <= Math.max(1, Math.floor(months.length / 5))) gaps.push({ account: account2, name: ls[0].accountName, missing, usualMonth: round(median([...present].map((m) => Math.abs(sum(ls.filter((l) => l.date.startsWith(m)), (l) => l.debit - l.credit))))) });
@@ -65334,8 +65368,7 @@ async function review(source, dossier2, { date: date6 } = {}) {
     if (l.length) add("low", "Fines and penalties", sum(l, (x) => x.debit), `${l.length} line(s) of fines or penalties.`, l.slice(0, EVIDENCE).map(show), "Often not deductible: check the tax return add-back.");
   });
   await check2("unusual amounts", () => {
-    const by = /* @__PURE__ */ new Map(), odd = [];
-    for (const l of lines.filter((x) => /^6(0|1|2)/.test(x.account) && x.debit)) by.set(l.account, [...by.get(l.account) ?? [], l]);
+    const by = groupBy(lines.filter((x) => /^6(0|1|2)/.test(x.account) && x.debit), (l) => l.account), odd = [];
     for (const ls of by.values()) if (ls.length >= 8) {
       const m = median(ls.map((l) => l.debit));
       for (const l of ls) if (l.debit > 1e3 && l.debit > 8 * m) odd.push({ ...show(l), usual: round(m) });
@@ -65432,6 +65465,7 @@ async function logWrite(folder, record2) {
 // server/hosted.js
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import dns from "node:dns";
+import { setMaxListeners } from "node:events";
 import { readFileSync, statSync } from "node:fs";
 import https from "node:https";
 import { BlockList, isIP } from "node:net";
@@ -65455,32 +65489,59 @@ var publicLookup = (host, options, done) => dns.lookup(host, { ...options, all: 
   return options.all ? done(null, list) : done(null, list[0].address, list[0].family);
 });
 var agent = new https.Agent({ keepAlive: true, maxSockets: 8, maxFreeSockets: 2 });
-function publicFetch(url2, { method, headers, body, signal } = {}, { lookup = publicLookup } = {}) {
+var arriving = 0;
+function publicFetch(url2, { method, headers, body, signal, max = 12 * MB } = {}, { lookup = publicLookup, request = https.request } = {}) {
+  let size = 0, over = false;
   return new Promise((resolve, reject) => {
     const u = new URL(url2), fail = (m) => reject(new Error(m));
     if (u.protocol !== "https:" || isIP(u.hostname.replace(/^\[|\]$/g, ""))) return fail("Refused address");
     if (body !== void 0 && typeof body !== "string") return fail("Refused body");
-    const req = https.request(u, { method, headers: { ...headers, ...body === void 0 ? {} : { "content-length": Buffer.byteLength(body) } }, signal, agent, lookup }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400) {
+    const req = request(u, { method, headers: { ...headers, ...body === void 0 ? {} : { "content-length": Buffer.byteLength(body) } }, signal, agent, lookup }, (res) => {
+      const s = res.statusCode;
+      if (s < 200 || s > 599 || s >= 300 && s < 400) {
         res.destroy();
-        return fail("Refused redirect");
+        return fail(s >= 300 && s < 400 ? "Refused redirect" : "Refused status");
       }
       const parts = [];
-      let size = 0;
       res.on("data", (d) => {
-        if ((size += d.length) > 25 * MB) {
+        if (over) return;
+        size += d.length;
+        arriving += d.length;
+        if (size > max || arriving > 50 * MB) {
           res.destroy();
           fail("Answer too large");
         } else parts.push(d);
       });
       res.on("error", reject);
-      res.on("end", () => resolve(new Response([204, 205].includes(res.statusCode) ? null : Buffer.concat(parts), { status: res.statusCode, headers: Object.entries(res.headers).filter(([, v]) => typeof v === "string") })));
+      res.on("end", () => {
+        try {
+          resolve(new Response([204, 205].includes(s) ? null : Buffer.concat(parts), { status: s, headers: Object.entries(res.headers).filter(([, v]) => typeof v === "string") }));
+        } catch (e) {
+          reject(e);
+        }
+      });
     });
+    req.on("upgrade", (_res, socket) => {
+      socket.destroy();
+      fail("Refused upgrade");
+    });
+    req.on("close", () => setImmediate(fail, "Closed"));
     req.on("error", reject);
     req.end(body);
+  }).finally(() => {
+    over = true;
+    arriving -= size;
   });
 }
 var codeHash = (code) => sha(`firm ${String(code ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "")}`);
+var placeOf = (url2) => {
+  try {
+    return readConfig({ ACD_URL: url2, ACD_API_KEY: "-" }).base.slice(0, -4).toLowerCase();
+  } catch {
+    return null;
+  }
+};
+var maySee = (firm, url2) => !firm.acd || firm.acd === placeOf(url2);
 function readFirms(file2) {
   let stamp = null, firms = [], said = false;
   const list = () => {
@@ -65499,7 +65560,7 @@ function readFirms(file2) {
     }
     return firms;
   };
-  return { byCode: (code) => list().find((f) => f.code === codeHash(code)), active: (id) => list().some((f) => f.id === id) };
+  return { byCode: (code) => list().find((f) => f.code === codeHash(code)), active: (id, url2) => list().some((f) => f.id === id && (url2 === void 0 || maySee(f, url2))) };
 }
 var BACK = [
   /^https:\/\/claude\.(ai|com)\/api\/mcp\/auth_callback$/,
@@ -65509,7 +65570,7 @@ var BACK = [
   /^https:\/\/(callback|chat|console)\.mistral\.ai\/[\w/.-]+$/,
   /^https:\/\/global\.consent\.azure-apim\.net\/redirect\/[\w-]*$/,
   // Copilot Studio
-  /^https:\/\/vscode\.dev\/redirect$/,
+  // Not https://vscode.dev/redirect: it passes the answer on to whatever address the link names.
   /^cursor:\/\/anysphere\.cursor-[\w-]+\/[\w/-]+$/,
   /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?\/[\w/.-]*$/
   // a program on the user's own computer
@@ -65528,9 +65589,39 @@ function readHostedConfig(env = process.env) {
   if (!env.ACD_FIRMS) throw new AcdError("ACD_FIRMS is missing: the file that lists the firms, made by scripts/firm.mjs");
   return { secret, publicUrl: url2.origin, firms: readFirms(env.ACD_FIRMS), host: env.HOST || "127.0.0.1", port: Number(env.PORT) || 3e3 };
 }
-var inFrench = (m) => /must include the connection|address is not valid|must start with https/.test(m) ? "Cette adresse n\u2019est pas compl\xE8te. Ouvrez votre ACD dans le navigateur et copiez toute l\u2019adresse de la page, par exemple https://isuite.votre-cabinet.fr/cnx1225" : /No access given/.test(m) ? "Il manque la cl\xE9 API, ou l\u2019identifiant et son mot de passe." : /refuses this API key|does not open this operation/.test(m) ? "ACD refuse cette cl\xE9 API. Copiez-la en entier, ou cr\xE9ez-en une autre." : /refuses this login/.test(m) ? "ACD refuse cet identifiant ou ce mot de passe. Attention, ACD bloque l\u2019utilisateur dix minutes apr\xE8s cinq erreurs." : "ACD ne r\xE9pond pas \xE0 cette adresse. V\xE9rifiez-la, et que votre ACD s\u2019ouvre bien depuis l\u2019ext\xE9rieur du cabinet.";
-function hostedAccess({ firms }, { send = publicFetch, patience = 25e3 } = {}) {
-  const clients = /* @__PURE__ */ new Map(), files = /* @__PURE__ */ new Map(), calls = /* @__PURE__ */ new Map();
+var inFrench = (m) => /must include the connection|address is not valid|must start with https/.test(m) ? "Cette adresse n\u2019est pas compl\xE8te. Ouvrez votre ACD dans le navigateur et copiez toute l\u2019adresse de la page, par exemple https://isuite.votre-cabinet.fr/cnx1225" : /No access given/.test(m) ? "Il manque l\u2019identifiant ou son mot de passe. Si vous avez une cl\xE9 API, choisissez \xAB Un seul dossier \xBB et collez-la dans le champ \xAB Cl\xE9 API \xBB." : /No key given/.test(m) ? "Il manque la cl\xE9 API." : /refuses this API key|does not open this operation/.test(m) ? "ACD refuse cette cl\xE9 API. Copiez-la en entier, ou cr\xE9ez-en une autre." : /refuses this login/.test(m) ? "ACD refuse cet identifiant ou ce mot de passe. Attention, ACD bloque l\u2019utilisateur dix minutes apr\xE8s cinq erreurs." : "ACD ne r\xE9pond pas \xE0 cette adresse. V\xE9rifiez-la, et que votre ACD s\u2019ouvre bien depuis l\u2019ext\xE9rieur du cabinet.";
+function hostedAccess({ firms }, { send = publicFetch, patience = 25e3, deadline = 18e4 } = {}) {
+  const clients = /* @__PURE__ */ new Map(), files = /* @__PURE__ */ new Map(), calls = /* @__PURE__ */ new Map(), inside = /* @__PURE__ */ new Map();
+  let everyone = 0, read = 0;
+  const task = (firm, time3 = deadline) => {
+    const n = inside.get(firm) ?? 0;
+    if (everyone >= 60 || n >= 10) return null;
+    everyone++;
+    inside.set(firm, n + 1);
+    const stop = new AbortController(), clock = setTimeout(() => stop.abort(), time3);
+    let mine = 0, ended = false;
+    setMaxListeners(0, stop.signal);
+    return {
+      signal: stop.signal,
+      time: time3,
+      take(bytes) {
+        mine += bytes;
+        read += bytes;
+        if (mine > 40 * MB) throw new AcdError("This reads too much at once. Ask for one client file, or a shorter period.");
+        if (read > 80 * MB) throw new AcdError("The server is busy. Try again in a moment.");
+      },
+      end() {
+        if (ended) return;
+        ended = true;
+        clearTimeout(clock);
+        stop.abort();
+        everyone--;
+        read -= mine;
+        if (inside.get(firm) > 1) inside.set(firm, inside.get(firm) - 1);
+        else inside.delete(firm);
+      }
+    };
+  };
   const drop = () => {
     const t = Date.now();
     for (const [k, c] of clients) if (c.used < t - 20 * MINUTE) clients.delete(k);
@@ -65538,6 +65629,7 @@ function hostedAccess({ firms }, { send = publicFetch, patience = 25e3 } = {}) {
     for (const [k, c] of calls) if (c.since < t - MINUTE) calls.delete(k);
   };
   setInterval(drop, MINUTE).unref();
+  const within = (acd, t) => ({ ...acd, call: (operation, options = {}) => acd.call(operation, { ...options, task: t }) });
   const settings = (g) => ({ ACD_URL: g.url, ACD_API_KEY: g.key, ACD_USER: g.user, ACD_PASSWORD: g.password });
   return {
     hosted: true,
@@ -65548,22 +65640,26 @@ function hostedAccess({ firms }, { send = publicFetch, patience = 25e3 } = {}) {
       if (!firm) throw new AcdError("Ce code d\u2019acc\xE8s n\u2019est pas reconnu.");
       const text = (k) => String(body[k] ?? "").trim().slice(0, 500), byKey = body.way !== "user";
       const grant = { firm: firm.id, url: text("url"), ...byKey ? { key: text("key") } : { user: text("user"), password: String(body.password ?? "").slice(0, 500) } };
-      let clock;
+      if (!maySee(firm, grant.url) && placeOf(grant.url)) throw new AcdError("Ce code est r\xE9serv\xE9 \xE0 l\u2019adresse ACD de votre cabinet. V\xE9rifiez l\u2019adresse, ou \xE9crivez-nous si elle a chang\xE9.");
+      const t = task(firm.id, patience);
+      if (!t) throw new AcdError("Trop de demandes en m\xEAme temps. R\xE9essayez dans un instant.");
       try {
+        if (byKey && !grant.key) throw new AcdError("No key given");
         const acd = createClient(readConfig(settings(grant)), { fetch: send });
-        await Promise.race([clientFiles(acd), new Promise((_, no) => {
-          clock = setTimeout(() => no(new AcdError("late")), patience);
-        })]);
+        const late2 = new Promise((_, no) => t.signal.addEventListener("abort", () => no(new AcdError("late"))));
+        late2.catch(() => {
+        });
+        await Promise.race([clientFiles(within(acd, t)), late2]);
       } catch (e) {
         throw new AcdError(inFrench(e instanceof AcdError ? e.message : ""));
       } finally {
-        clearTimeout(clock);
+        t.end();
       }
       return grant;
     },
-    active: (grant) => Boolean(grant?.firm) && firms.active(grant.firm),
+    active: (grant) => Boolean(grant?.firm) && firms.active(grant.firm, grant.url),
     /** One client per access, kept while it is used, so that its calls to ACD still leave one at a time. */
-    acd(grant, publicUrl) {
+    acd(grant, publicUrl, t) {
       const id = sha(JSON.stringify([grant.firm, grant.url, grant.key, grant.user, grant.password]));
       let c = clients.get(id);
       if (!c) {
@@ -65572,29 +65668,33 @@ function hostedAccess({ firms }, { send = publicFetch, patience = 25e3 } = {}) {
         clients.set(id, c = { acd: { ...acd, readOnly: true, keepFile: (name, bytes) => {
           drop();
           const size = Buffer.byteLength(bytes);
-          let total = size;
-          for (const f of files.values()) total += f.size;
-          if (total > 100 * MB) throw new AcdError("Too many files are waiting to be downloaded. Try again in a few minutes.");
+          let total = size, own2 = size;
+          for (const f of files.values()) {
+            total += f.size;
+            if (f.firm === grant.firm) own2 += f.size;
+          }
+          if (own2 > 30 * MB || total > 80 * MB) throw new AcdError("Too many files are waiting to be downloaded. Try again in a few minutes.");
           const key = randomBytes(24).toString("base64url");
-          files.set(key, { name: String(name).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 120), bytes, size, until: Date.now() + 15 * MINUTE });
+          files.set(key, { firm: grant.firm, name: String(name).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 120), bytes, size, until: Date.now() + 15 * MINUTE });
           return { download: `${publicUrl}/files/${key}`, linkWorksFor: "15 minutes" };
         } } });
       }
       c.used = Date.now();
-      return c.acd;
+      return t ? within(c.acd, t) : c.acd;
     },
-    /** False when one access asks far more than a conversation would. */
+    task: (grant) => task(grant.firm),
+    /** True when a firm asks far more than its conversations would, however many accesses it made. */
     slowDown(grant) {
-      const k = sha(`${grant.firm} ${grant.url} ${grant.key ?? grant.user}`), c = calls.get(k);
+      const k = grant.firm, c = calls.get(k);
       if (!c || c.since < Date.now() - MINUTE) {
         calls.set(k, { since: Date.now(), n: 1 });
         return false;
       }
-      return ++c.n > 120;
+      return ++c.n > 300;
     },
     file: async (key) => {
       const f = files.get(key);
-      if (!f || f.until < Date.now()) throw new AcdError("expired");
+      if (!f || f.until < Date.now() || !firms.active(f.firm)) throw new AcdError("expired");
       return f;
     }
   };
@@ -69493,56 +69593,75 @@ var StreamableHTTPServerTransport = class {
 // server/http.js
 var import_express4 = __toESM(require_express2(), 1);
 
+// server/font.js
+var GEIST = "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";
+
 // server/pages.js
 var esc2 = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 var CONTACT = "https://maxencelobry.tech/acd/";
-var STYLE = `*{box-sizing:border-box}body{margin:0;background:#FBFBF9;color:#16171D;font:16px/1.6 Inter,"Segoe UI",system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
-main{width:min(100% - 40px,var(--w,460px));margin:0 auto;padding:56px 0 72px}h1{font-size:30px;line-height:1.15;letter-spacing:-.025em;margin:0 0 12px;text-wrap:balance}h2{font-size:19px;letter-spacing:-.01em;margin:36px 0 8px}
-p{margin:0 0 14px}.g{color:#5F6470}a{color:#2453D3}.card{background:#fff;border:1px solid #E1E1DD;border-radius:14px;padding:24px;margin-top:24px}
-label{display:block;font-weight:600;font-size:15px;margin:20px 0 6px}form>label:first-of-type{margin-top:0}.h{color:#5F6470;font-size:14px;line-height:1.45;margin:6px 0 0}
-input[type=text],input[type=password]{width:100%;font:inherit;padding:12px 13px;border:1px solid #C5C6C2;border-radius:9px;background:#fff;color:inherit}input:focus-visible,button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid #2453D3;outline-offset:2px}
-.b{display:block;width:100%;font:inherit;font-weight:600;text-align:center;text-decoration:none;padding:14px 18px;border:0;border-radius:10px;background:#16171D;color:#fff;cursor:pointer}form .b{margin-top:24px}
-fieldset{border:0;padding:0;margin:20px 0 0}legend{font-weight:600;font-size:15px;padding:0;margin-bottom:6px}.w{display:flex;gap:10px;align-items:baseline;font-weight:400;margin:0;padding:9px 0}.w input{flex:none}
+var STYLE = `/* Geist: Copyright 2024 The Geist Project Authors (github.com/vercel/geist-font), SIL Open Font License 1.1, openfontlicense.org */
+@font-face{font-family:Geist;font-weight:100 900;src:url(data:font/woff2;base64,${GEIST}) format("woff2")}
+*{box-sizing:border-box}html{scroll-padding-top:20px}body{margin:0;min-height:100vh;display:flex;flex-direction:column;background:#FAFAF9;color:#16181D;font:17px/1.55 Geist,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+main{flex:1}.l{max-width:1120px;margin:0 auto;padding:0 24px}.duo{display:grid;grid-template-columns:42% 58%;position:relative}.duo>*{min-width:0}.duo>:last-child{padding-left:48px}.duo>:first-child{padding-right:48px}.axe::before{content:"";position:absolute;top:0;bottom:0;left:42%;width:1px;background:#DEDEDA}
+.top{border-bottom:1px solid #E7E7E4}.top .l{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:72px}.top a{color:inherit;text-decoration:none}.top nav{display:flex;gap:26px;font-size:15px}.top nav a{padding:10px 0;white-space:nowrap}.top nav a:hover{text-decoration:underline;text-underline-offset:6px}.nom{display:flex;align-items:center;gap:10px;font-weight:600;font-size:18px;letter-spacing:-.015em;white-space:nowrap}
+h1{margin:0;font-size:clamp(34px,3.7vw,48px);line-height:1.08;font-weight:600;letter-spacing:-.04em;text-wrap:balance;overflow-wrap:break-word}h2{margin:0;font-size:22px;line-height:1.25;font-weight:600;letter-spacing:-.02em}p{margin:0 0 14px;text-wrap:pretty}.g{color:#5F6470}.intro{margin:20px 0 0;font-size:18px;color:#4A4F59}
+a{color:#2456E6;text-underline-offset:3px}a:hover{color:#16181D}:is(a,button,input,summary):focus-visible{outline:2px solid #2456E6;outline-offset:3px}
+.in{padding-block:64px 80px}.card{background:#fff;border-radius:14px;box-shadow:0 0 0 1px rgb(22 24 29/.12),0 28px 64px -28px rgb(22 24 29/.24)}.titre{display:flex;justify-content:space-between;align-items:center;gap:16px;min-height:56px;padding:0 32px;border-bottom:1px solid #E7E7E4;font-size:14px;color:#5F6470}.titre b{font-size:16px;font-weight:600;letter-spacing:-.01em;color:#16181D}.dans{padding:28px 32px 32px}
+.oui{margin:32px 0 0;padding:0;list-style:none;font-size:16px;line-height:1.5;color:#4A4F59}.oui li{position:relative;padding:11px 0 11px 30px;border-top:1px solid #E7E7E4}.oui li:last-child{border-bottom:1px solid #E7E7E4}.oui li::before{content:"";position:absolute;left:4px;top:17px;width:6px;height:11px;border:solid #2456E6;border-width:0 2px 2px 0;transform:rotate(42deg)}
+label,legend{display:block;font-weight:600;font-size:16px;letter-spacing:-.01em}.f{margin-bottom:24px}.f .f{margin:0 0 20px}.f>label{margin-bottom:8px}.h{margin:8px 0 0;font-size:14px;line-height:1.5;color:#5F6470}
+input[type=text],input[type=password]{width:100%;min-height:50px;font:inherit;padding:0 15px;border:1px solid #C9C9C4;border-radius:10px;background:#fff;color:inherit}input::placeholder{color:#767B86;opacity:1}input[type=text]:focus,input[type=password]:focus{outline:0;border-color:#2456E6;box-shadow:0 0 0 3px rgb(36 86 230/.14)}#code{font-weight:500;letter-spacing:.06em;text-transform:uppercase}#code::placeholder{font-weight:400}
+fieldset{border:0;padding:0;margin:0 0 24px;min-width:0}legend{padding:0;margin-bottom:8px}.choix{display:grid;grid-template-columns:1fr 1fr;gap:10px}.w{display:flex;gap:11px;padding:13px 14px;border:1px solid #DEDEDA;border-radius:10px;font-weight:500;font-size:16px;line-height:1.35;cursor:pointer}.w small{display:block;margin-top:2px;font-size:14px;font-weight:400;letter-spacing:0;color:#5F6470}.w input{flex:none;width:18px;height:18px;margin:2px 0 0;accent-color:#2456E6}.w:hover{border-color:#16181D}.w:has(:checked){border-color:#2456E6;box-shadow:inset 0 0 0 1px #2456E6}
 .u{display:none}form:has(#w-user:checked) .u{display:block}form:has(#w-user:checked) .k{display:none}
-.bad{background:#FDF0EE;color:#96231A;border-radius:9px;padding:12px 14px;margin:0 0 20px}ul{margin:18px 0 0;padding:0;list-style:none;font-size:14px;color:#5F6470}li{padding:4px 0}
-ol{margin:0;padding-left:22px}ol li{padding:3px 0}code{font:600 15px ui-monospace,Consolas,monospace;background:#F0F0EC;border-radius:7px;padding:9px 12px;display:block;margin:8px 0;overflow-wrap:anywhere;user-select:all}
-details{border-top:1px solid #E1E1DD;padding:14px 0}details:last-of-type{border-bottom:1px solid #E1E1DD}summary{cursor:pointer;font-weight:600}details>:nth-child(2){margin-top:12px}@media(max-width:480px){main{padding-top:36px}.card{padding:20px 18px}h1{font-size:26px}}`;
+.b{display:flex;align-items:center;justify-content:center;width:100%;min-height:52px;padding:0 24px;font:500 16px/1.2 Geist,"Helvetica Neue",Arial,sans-serif;text-decoration:none;border:0;border-radius:10px;background:#16181D;color:#fff;cursor:pointer}.b:hover{background:#33363E;color:#fff}
+.bad{margin:0 0 24px;padding:14px 16px;border-radius:10px;background:#FDF0EE;color:#96231A;font-size:16px;line-height:1.45}.retour{margin:18px 0 0;font-size:14px;line-height:1.55;color:#5F6470}.retour b{overflow-wrap:anywhere;color:#16181D;font-weight:500}
+.pas{margin:0;padding:0;list-style:none;counter-reset:p}.pas>li{counter-increment:p;position:relative;padding:0 0 20px 40px}.pas>li:last-child{padding-bottom:0}.pas>li::before{content:counter(p);position:absolute;left:0;top:1px;width:24px;height:24px;border-radius:50%;background:#ECECE8;font-size:14px;font-weight:600;line-height:24px;text-align:center}
+code{display:block;margin:0;padding:15px 18px;border:1px solid #DEDEDA;border-radius:10px;background:#fff;font:500 16px/1.45 Geist,"Helvetica Neue",Arial,sans-serif;overflow-wrap:anywhere;user-select:all}.bulle{display:inline-block;margin:0;padding:14px 18px;border-radius:14px 14px 4px;background:#2456E6;color:#fff;font-weight:500;line-height:1.45;user-select:all}
+section{border-top:1px solid #E7E7E4;padding-block:36px}section p:last-child,section ul:last-child{margin-bottom:0}section ul{margin:0;padding-left:20px}section ul li{padding:4px 0}
+details{border-bottom:1px solid #E7E7E4}details:first-of-type{margin-top:20px;border-top:1px solid #E7E7E4}summary{display:flex;justify-content:space-between;gap:16px;padding:16px 0;font-weight:600;cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}summary::after{content:"+";font-size:22px;line-height:1.1;font-weight:400;color:#2456E6}details[open]>summary::after{content:"\u2013"}details>div{padding:0 0 22px}
+.bas{border-top:1px solid #E7E7E4;font-size:14px;color:#5F6470}.bas .l{display:flex;flex-wrap:wrap;gap:6px 28px;padding-block:24px}.bas span{margin-right:auto}
+@media(max-width:900px){.duo{grid-template-columns:minmax(0,1fr)}.duo>:first-child,.duo>:last-child{padding-inline:0}.axe::before{display:none}.in{padding-block:36px 56px}.in.duo{row-gap:32px}section.duo{row-gap:12px;padding-block:28px}}
+@media(max-width:560px){.l{padding-inline:20px}.top .l{min-height:62px}.top nav{gap:18px;font-size:14px}.nom{font-size:16px}.titre{padding:0 18px;min-height:50px}.dans{padding:22px 18px 20px}.choix{grid-template-columns:1fr}.oui{margin-top:22px;font-size:15px}.intro{font-size:17px}.masque{display:none}}`;
 var french = (s) => s.replace(/« /g, "\xAB\xA0").replace(/ ([»?!:;])(?=[\s<.,]|$)/g, "\xA0$1").replace("942 130 162 00020", "942\xA0130\xA0162\xA000020");
-var page = (title, body, width) => `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc2(title)}</title><style>${width ? `:root{--w:${width}}` : ""}${STYLE}</style></head><body><main>${french(body)}</main></body></html>`;
+var MARK = `<svg aria-hidden="true" width="26" height="26" viewBox="0 0 32 32"><path fill="#16181D" d="M7 3h7v8a5 5 0 0 1 0 10v8H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4z"/><path fill="#2456E6" d="M18 3h7a4 4 0 0 1 4 4v18a4 4 0 0 1-4 4h-7v-6.66a7.5 7.5 0 0 0 0-12.68z"/></svg>`;
+var ICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%2316181D' d='M7 3h7v8a5 5 0 0 1 0 10v8H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4z'/%3E%3Cpath fill='%232456E6' d='M18 3h7a4 4 0 0 1 4 4v18a4 4 0 0 1-4 4h-7v-6.66a7.5 7.5 0 0 0 0-12.68z'/%3E%3C/svg%3E";
+var page = (title, body) => `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc2(title)} | Connecteur ACD</title><link rel="icon" href="${ICON}"><style>${STYLE}</style></head><body>
+<header class="top"><div class="l"><a class="nom" href="/" target="_blank" rel="noopener">${MARK}Connecteur ACD</a><nav aria-label="Pages"><a class="masque" href="/" target="_blank" rel="noopener">Mode d\u2019emploi</a><a href="/confidentialite" target="_blank" rel="noopener">Vos donn\xE9es</a></nav></div></header>
+<main>${french(body)}</main><footer class="bas"><div class="l"><span>Service ind\xE9pendant, sans lien avec la soci\xE9t\xE9 ACD.</span><a href="${CONTACT}" target="_blank" rel="noopener">Pr\xE9sentation et tarif</a><a href="https://github.com/maxencelobry/mcp-acd" target="_blank" rel="noopener">Code public</a></div></footer></body></html>`;
 var signIn = ({ request, client, redirect: redirect2, error: error62, typed = {} }) => {
-  const user = typed.way === "user", local = /^(localhost|127\.|\[::1\])/.test(redirect2 ?? "");
-  return page("Connecter votre ACD", `<h1>Connecter ${esc2(client)} \xE0 votre ACD</h1><p class="g">L\u2019acc\xE8s est en lecture seule. Rien ne peut \xEAtre modifi\xE9 dans votre comptabilit\xE9.</p>
-<form class="card" method="post" action="/approve">${error62 ? `<p class="bad" role="alert">${esc2(error62)}</p>` : ""}<input type="hidden" name="request" value="${esc2(request)}">
-<label for="code">Code d\u2019acc\xE8s du cabinet</label><input id="code" name="code" type="text" value="${esc2(typed.code)}" placeholder="ABCDE-FGHJK-MNPQR" autocomplete="off" autocapitalize="characters" spellcheck="false" required${typed.code ? "" : " autofocus"}>
-<label for="url">Adresse de votre ACD</label><input id="url" name="url" type="text" inputmode="url" value="${esc2(typed.url)}" placeholder="https://isuite.votre-cabinet.fr/cnx1225" autocomplete="off" spellcheck="false" aria-describedby="url-h" required><p class="h" id="url-h">Ouvrez ACD dans votre navigateur et copiez toute l\u2019adresse de la page.</p>
-<fieldset><legend>Ce que vous voulez ouvrir</legend><label class="w"><input type="radio" name="way" value="key"${user ? "" : " checked"}><span>Un seul dossier, avec une cl\xE9 API</span></label><label class="w"><input type="radio" name="way" value="user" id="w-user"${user ? " checked" : ""}><span>Plusieurs dossiers, avec un utilisateur API</span></label></fieldset>
-<div class="k"><label for="key">Cl\xE9 API</label><input id="key" name="key" type="password" autocomplete="off" aria-describedby="key-h"><p class="h" id="key-h">Dans le portail client d\u2019ACD : ic\xF4ne du profil, puis \xAB Mes cl\xE9s API \xBB.</p></div>
-<div class="u"><label for="user">Identifiant de l\u2019utilisateur API</label><input id="user" name="user" type="text" value="${esc2(typed.user)}" autocomplete="off" spellcheck="false"><label for="password">Son mot de passe</label><input id="password" name="password" type="password" autocomplete="new-password"></div>
-<button class="b">Connecter</button><ul><li>Votre cl\xE9 n\u2019est pas enregistr\xE9e sur notre serveur.</li><li>Ce que l\u2019IA lit est transmis \xE0 son \xE9diteur, sous votre compte.</li><li>Vous reviendrez ensuite sur ${local ? "l\u2019application de votre ordinateur" : `<b>${esc2(redirect2)}</b>`}. Si vous n\u2019avez pas lanc\xE9 cette connexion vous-m\xEAme, fermez cette page.</li></ul></form>
-<p class="h" style="margin-top:18px">En vous connectant, vous acceptez les <a href="/confidentialite" target="_blank" rel="noopener">conditions sur les donn\xE9es</a>. Service ind\xE9pendant, sans lien avec la soci\xE9t\xE9 ACD.</p>`);
+  const user = typed.way !== "key", local = /^(localhost|127\.|\[::1\])/.test(redirect2 ?? "");
+  return page("Connecter votre ACD", `<div class="l duo axe in"><div><h1>Connecter ${esc2(client)} \xE0 votre ACD</h1><p class="intro">Trois informations, une seule fois. Ensuite, vous posez vos questions dans votre IA.</p>
+<ul class="oui"><li>Lecture seule : rien ne peut \xEAtre modifi\xE9 dans votre comptabilit\xE9.</li><li>Votre cl\xE9 n\u2019est pas enregistr\xE9e sur notre serveur.</li><li>Ce que l\u2019IA lit est transmis \xE0 son \xE9diteur, sous votre compte.</li></ul></div>
+<div><form class="card" method="post" action="/approve"><div class="titre"><b>Votre acc\xE8s</b><span>Connexion chiffr\xE9e</span></div><div class="dans">${error62 ? `<p class="bad" role="alert">${esc2(error62)}</p>` : ""}<input type="hidden" name="request" value="${esc2(request)}">
+<div class="f"><label for="code">Code d\u2019acc\xE8s du cabinet</label><input id="code" name="code" type="text" value="${esc2(typed.code)}" placeholder="ABCDE-FGHJK-MNPQR" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="code-h" required${typed.code ? "" : " autofocus"}><p class="h" id="code-h">Remis \xE0 votre cabinet \xE0 l\u2019ouverture du service.</p></div>
+<div class="f"><label for="url">Adresse de votre ACD</label><input id="url" name="url" type="text" inputmode="url" value="${esc2(typed.url)}" placeholder="https://isuite.votre-cabinet.fr/cnx1225" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="url-h" required><p class="h" id="url-h">Ouvrez ACD dans votre navigateur et copiez toute l\u2019adresse de la page.</p></div>
+<fieldset><legend>Ce que vous voulez ouvrir</legend><div class="choix"><label class="w"><input type="radio" name="way" value="user" id="w-user"${user ? " checked" : ""}><span>Tout votre ACD<small>avec un utilisateur API</small></span></label><label class="w"><input type="radio" name="way" value="key"${user ? "" : " checked"}><span>Un seul dossier<small>avec une cl\xE9 API</small></span></label></div><p class="h u">Vous n\u2019avez qu\u2019une cl\xE9 API ? Choisissez \xAB Un seul dossier \xBB.</p></fieldset>
+<div class="f k"><label for="key">Cl\xE9 API</label><input id="key" name="key" type="password" autocomplete="off" aria-describedby="key-h"><p class="h" id="key-h">Dans le portail client d\u2019ACD : ic\xF4ne du profil, puis \xAB Mes cl\xE9s API \xBB.</p></div>
+<div class="u"><div class="f"><label for="user">Identifiant de l\u2019utilisateur API</label><input id="user" name="user" type="text" value="${esc2(typed.user)}" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="user-h"><p class="h" id="user-h">Un compte que votre cabinet cr\xE9e dans ACD : Administration, Outils i-Suite Expert, Gestion des Acc\xE8s API. Il ne voit que les dossiers que vous lui ouvrez.</p></div><div class="f"><label for="password">Son mot de passe</label><input id="password" name="password" type="password" autocomplete="new-password"></div></div>
+<button class="b">Connecter</button><p class="retour">Vous reviendrez ensuite sur ${local ? "l\u2019application de votre ordinateur" : `<b>${esc2(redirect2)}</b>`}. Si vous n\u2019avez pas lanc\xE9 cette connexion vous-m\xEAme, fermez cette page.</p><p class="retour" style="margin-top:8px">En vous connectant, vous acceptez les <a href="/confidentialite" target="_blank" rel="noopener">conditions sur les donn\xE9es</a>.</p></div></form></div></div>`);
 };
+var row = (title, body) => `<section class="duo"><h2>${title}</h2><div>${body}</div></section>`;
+var steps = (...list) => `<ol class="pas">${list.map((s) => `<li>${s}</li>`).join("")}</ol>`;
 var home = (url2) => {
   const mcp = `${url2}/mcp`, claude = `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=ACD&connectorUrl=${encodeURIComponent(mcp)}`;
-  return page("Connecter votre ACD \xE0 une IA", `<h1>Connecter votre ACD \xE0 une IA</h1><p class="g">Rien \xE0 installer. Pr\xE9parez votre code d\u2019acc\xE8s, l\u2019adresse de votre ACD et une cl\xE9 API.</p>
-<div class="card"><h2 style="margin-top:0">Avec Claude</h2><p>Le bouton ouvre Claude avec tout d\xE9j\xE0 rempli. Cliquez sur \xAB Ajouter \xBB, puis sur \xAB Connecter \xBB.</p><a class="b" href="${esc2(claude)}">Ajouter \xE0 Claude</a></div>
-<h2>Avec une autre IA</h2><p>Donnez-lui cette adresse :</p><code>${esc2(mcp)}</code><div style="margin-top:20px">
-<details><summary>ChatGPT</summary><p>Il faut une offre Business, Enterprise ou Edu, et un compte administrateur.</p><ol><li>Ouvrez les plugins, cliquez sur \xAB + \xBB, puis ajoutez un serveur MCP personnalis\xE9.</li><li>Nommez-le ACD, collez l\u2019adresse et choisissez OAuth.</li><li>Remplissez la page qui s\u2019ouvre.</li></ol></details>
-<details><summary>Mistral</summary><p>Il faut un compte administrateur.</p><ol><li>Ouvrez les connecteurs et ajoutez un connecteur MCP personnalis\xE9.</li><li>Nommez-le ACD, collez l\u2019adresse, puis cliquez sur \xAB Connecter \xBB.</li><li>Remplissez la page qui s\u2019ouvre.</li></ol></details>
-<details><summary>Microsoft Copilot Studio</summary><ol><li>Dans votre agent, ajoutez un outil de type Model Context Protocol.</li><li>Collez l\u2019adresse et choisissez OAuth 2.0, d\xE9couverte dynamique.</li><li>Cr\xE9ez la connexion et remplissez la page qui s\u2019ouvre.</li></ol></details></div>
-<h2>O\xF9 trouver la cl\xE9 API</h2><p>Dans le portail client d\u2019ACD : ic\xF4ne du profil, puis \xAB Mes cl\xE9s API \xBB. Une cl\xE9 ouvre un seul dossier. Pour couper l\u2019acc\xE8s, supprimez-la au m\xEAme endroit.</p>
-<h2>Premi\xE8re question \xE0 poser</h2><code style="font-family:inherit;font-weight:500">Fais la revue de ce dossier avant la cl\xF4ture.</code>
-<p class="g" style="margin-top:28px">Pas encore de code d\u2019acc\xE8s ? <a href="${CONTACT}">Prenez rendez-vous</a>. <a href="/confidentialite">Vos donn\xE9es</a>.</p>`, "620px");
+  return page("Connecter votre ACD \xE0 une IA", `<div class="l"><div class="duo axe in"><div><h1>Connecter votre ACD \xE0 une IA</h1><p class="intro">Rien \xE0 installer. Pr\xE9parez votre code d\u2019acc\xE8s, l\u2019adresse de votre ACD et un utilisateur API.</p><p class="intro" style="font-size:16px">Pas encore de code ? <a href="${CONTACT}">Prenez rendez-vous</a>.</p></div>
+<div><div class="card"><div class="titre"><b>Avec Claude</b><span>Deux minutes</span></div><div class="dans">${steps("Cliquez sur le bouton ci-dessous. Claude s\u2019ouvre avec tout d\xE9j\xE0 rempli.", "Cliquez sur \xAB Ajouter \xBB, puis sur \xAB Connecter \xBB.", "Remplissez la page qui s\u2019ouvre, et posez votre premi\xE8re question.")}<a class="b" style="margin-top:26px" href="${esc2(claude)}">Ajouter \xE0 Claude</a></div></div></div></div>
+${row("Avec une autre IA", `<p>Donnez-lui cette adresse :</p><code>${esc2(mcp)}</code>
+<details><summary>ChatGPT</summary><div><p>Il faut une offre Business, Enterprise ou Edu, et un compte administrateur.</p>${steps("Ouvrez les plugins, cliquez sur \xAB + \xBB, puis ajoutez un serveur MCP personnalis\xE9.", "Nommez-le ACD, collez l\u2019adresse et choisissez OAuth.", "Remplissez la page qui s\u2019ouvre.")}</div></details>
+<details><summary>Mistral</summary><div><p>Il faut un compte administrateur.</p>${steps("Ouvrez les connecteurs et ajoutez un connecteur MCP personnalis\xE9.", "Nommez-le ACD, collez l\u2019adresse, puis cliquez sur \xAB Connecter \xBB.", "Remplissez la page qui s\u2019ouvre.")}</div></details>
+<details><summary>Microsoft Copilot Studio</summary><div>${steps("Dans votre agent, ajoutez un outil de type Model Context Protocol.", "Collez l\u2019adresse et choisissez OAuth 2.0, d\xE9couverte dynamique.", "Cr\xE9ez la connexion et remplissez la page qui s\u2019ouvre.")}</div></details>`)}
+${row("Quel acc\xE8s donner", "<p><b>Tout votre ACD, avec un utilisateur API.</b> Votre cabinet le cr\xE9e dans ACD : Administration, Outils i-Suite Expert, Gestion des Acc\xE8s API. Vous choisissez les dossiers qu\u2019il peut voir.</p><p>Si un autre logiciel lit d\xE9j\xE0 votre ACD avec le compte d\u2019un collaborateur, pr\xE9venez son \xE9diteur avant : d\xE8s qu\u2019un utilisateur API existe, les comptes ordinaires n\u2019ont plus acc\xE8s \xE0 l\u2019API.</p><p><b>Un seul dossier, avec une cl\xE9 API.</b> Dans le portail client d\u2019ACD : ic\xF4ne du profil, puis \xAB Mes cl\xE9s API \xBB. Pratique pour un premier essai.</p><p>Pour couper l\u2019acc\xE8s, supprimez l\u2019utilisateur ou la cl\xE9 dans ACD.</p>")}
+${row("Premi\xE8re question \xE0 poser", '<p class="bulle">Fais la revue de ce dossier avant la cl\xF4ture.</p>')}</div>`);
 };
-var privacy = () => page("Vos donn\xE9es", `<h1>Vos donn\xE9es</h1><p class="g">Ces conditions couvrent le connecteur en ligne. Elles valent contrat de sous-traitance au sens de l\u2019article 28 du RGPD.</p>
-<h2>Qui fait quoi</h2><p>Votre cabinet d\xE9cide des dossiers \xE0 ouvrir et des questions \xE0 poser. Maxence Lobry EI (SIRET 942 130 162 00020, 2 square Chardin, 78150 Le Chesnay-Rocquencourt) fait fonctionner le connecteur pour lui, et seulement pour cela.</p>
-<h2>Ce qui passe par le connecteur</h2><p>Les donn\xE9es comptables que l\u2019IA demande pour vous r\xE9pondre : comptes, \xE9critures, factures, noms de clients, de fournisseurs ou de salari\xE9s. L\u2019acc\xE8s est en lecture seule.</p>
-<h2>Ce qui est conserv\xE9</h2><ul style="font-size:16px"><li>Aucune donn\xE9e comptable n\u2019est \xE9crite sur le disque du serveur.</li><li>Votre cl\xE9 ou votre mot de passe ACD voyage chiffr\xE9 dans la connexion de votre IA. Le serveur le garde en m\xE9moire tant qu\u2019il sert, puis une vingtaine de minutes.</li><li>Un rapport ou un FEC \xE0 t\xE9l\xE9charger reste en m\xE9moire quinze minutes.</li><li>Le journal technique garde l\u2019heure et l\u2019adresse IP des appels, quatorze jours, sans leur contenu.</li></ul>
-<h2>Qui d\u2019autre voit ces donn\xE9es</h2><p>L\u2019\xE9diteur de l\u2019IA que vous avez choisie (Anthropic, OpenAI, Mistral ou Microsoft) re\xE7oit ce qu\u2019elle lit, selon votre contrat avec lui. V\xE9rifiez-le au regard du secret professionnel avant d\u2019ouvrir un vrai dossier. Le serveur est lou\xE9 chez OVH, \xE0 Gravelines, en France. Aucun autre prestataire n\u2019intervient, et vous serez pr\xE9venu avant tout changement.</p>
-<h2>S\xE9curit\xE9</h2><p>Les \xE9changes sont chiffr\xE9s sur tout le trajet, de votre IA au serveur et du serveur \xE0 votre ACD. Chaque cabinet a son code, qui peut \xEAtre coup\xE9 \xE0 tout moment. En cas d\u2019incident touchant vos donn\xE9es, vous \xEAtes pr\xE9venu dans les 48 heures.</p>
-<h2>Vos droits et la fin du service</h2><p>Toutes les informations n\xE9cessaires pour contr\xF4ler ces engagements vous sont donn\xE9es sur demande, et le code du connecteur est <a href="https://github.com/maxencelobry/mcp-acd">public</a>. Si une personne exerce ses droits, vous recevez l\u2019aide utile pour lui r\xE9pondre. Pour arr\xEAter, supprimez la cl\xE9 dans ACD et demandez la coupure du code : il ne reste alors rien \xE0 effacer.</p>
-<h2>Limites</h2><p>L\u2019IA peut se tromper. Ses r\xE9ponses sont des pistes que le cabinet v\xE9rifie, et ne remplacent pas son travail. Service ind\xE9pendant, sans lien avec la soci\xE9t\xE9 ACD.</p>
-<p style="margin-top:28px">Une question : <a href="mailto:maxencelobryz@gmail.com">maxencelobryz@gmail.com</a></p>`, "660px");
-var hostedPages = { signIn, home, privacy, notice: (title, text) => page(title, `<h1>${esc2(title)}</h1><p class="g">${esc2(text)}</p>`) };
+var privacy = () => page("Vos donn\xE9es", `<div class="l"><div class="in" style="max-width:760px"><h1>Vos donn\xE9es</h1><p class="intro">Ces conditions couvrent le connecteur en ligne. Elles valent contrat de sous-traitance au sens de l\u2019article 28 du RGPD.</p></div>
+${row("Qui fait quoi", `<p>Votre cabinet d\xE9cide des dossiers \xE0 ouvrir et des questions \xE0 poser. Maxence Lobry EI (SIRET 942 130 162 00020, 2 square Chardin, 78150 Le Chesnay-Rocquencourt) fait fonctionner le connecteur pour lui, et seulement pour cela.</p>`)}
+${row("Ce qui passe par le connecteur", `<p>Les donn\xE9es comptables que l\u2019IA demande pour vous r\xE9pondre : comptes, \xE9critures, factures, noms de clients, de fournisseurs ou de salari\xE9s. L\u2019acc\xE8s est en lecture seule.</p>`)}
+${row("Ce qui est conserv\xE9", `<ul><li>Aucune donn\xE9e comptable n\u2019est \xE9crite sur le disque du serveur.</li><li>Votre cl\xE9 ou votre mot de passe ACD voyage chiffr\xE9 dans la connexion de votre IA. Le serveur le garde en m\xE9moire tant qu\u2019il sert, puis une vingtaine de minutes.</li><li>Un rapport ou un FEC \xE0 t\xE9l\xE9charger reste en m\xE9moire quinze minutes.</li><li>Le journal technique garde l\u2019heure et l\u2019adresse IP des appels, quatorze jours, sans leur contenu.</li></ul>`)}
+${row("Qui d\u2019autre voit ces donn\xE9es", `<p>L\u2019\xE9diteur de l\u2019IA que vous avez choisie (Anthropic, OpenAI, Mistral ou Microsoft) re\xE7oit ce qu\u2019elle lit, selon votre contrat avec lui. V\xE9rifiez-le au regard du secret professionnel avant d\u2019ouvrir un vrai dossier. Le serveur est lou\xE9 chez OVH, \xE0 Gravelines, en France. Aucun autre prestataire n\u2019intervient, et vous serez pr\xE9venu avant tout changement.</p>`)}
+${row("S\xE9curit\xE9", `<p>Les \xE9changes sont chiffr\xE9s sur tout le trajet, de votre IA au serveur et du serveur \xE0 votre ACD. Chaque cabinet a son code, qui peut \xEAtre coup\xE9 \xE0 tout moment. En cas d\u2019incident touchant vos donn\xE9es, vous \xEAtes pr\xE9venu dans les 48 heures.</p>`)}
+${row("Vos droits et la fin du service", `<p>Toutes les informations n\xE9cessaires pour contr\xF4ler ces engagements vous sont donn\xE9es sur demande, et le code du connecteur est <a href="https://github.com/maxencelobry/mcp-acd">public</a>. Si une personne exerce ses droits, vous recevez l\u2019aide utile pour lui r\xE9pondre. Pour arr\xEAter, supprimez la cl\xE9 dans ACD et demandez la coupure du code : il ne reste alors rien \xE0 effacer.</p>`)}
+${row("Limites", `<p>L\u2019IA peut se tromper. Ses r\xE9ponses sont des pistes que le cabinet v\xE9rifie, et ne remplacent pas son travail. Service ind\xE9pendant, sans lien avec la soci\xE9t\xE9 ACD.</p>`)}
+${row("Une question", `<p><a href="mailto:maxencelobryz@gmail.com">maxencelobryz@gmail.com</a></p>`)}</div>`);
+var hostedPages = { signIn, home, privacy, notice: (title, text) => page(title, `<div class="l in" style="max-width:720px"><h1>${esc2(title)}</h1><p class="intro">${esc2(text)}</p></div>`) };
 
 // server/http.js
 var HOUR2 = 3600;
@@ -69600,6 +69719,11 @@ var ownAccess = ({ accessKey }, acd, link) => ({
   acd: () => ({ ...acd, linkTo: link }),
   slowDown: () => false
 });
+function sender(ip = "") {
+  if (!ip.includes(":") || ip.includes(".")) return ip;
+  const [a, b] = ip.split("::").map((x) => x ? x.split(":") : []), all = b ? [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill("0"), ...b] : a;
+  return all.slice(0, 4).map((x) => parseInt(x, 16).toString(16)).join(":");
+}
 function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createServer: createServer3 }) {
   const { sign, open: open2, mac: mac3 } = sealer(secret ?? accessKey), usedCodes = /* @__PURE__ */ new Map(), attempts = /* @__PURE__ */ new Map();
   const door = access ?? ownAccess({ accessKey }, acd, (path) => `${publicUrl}/files/${sign("file", { name: basename2(path) }, HOUR2)}`);
@@ -69611,7 +69735,7 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
 <form method="post" action="/approve"><input type="hidden" name="request" value="${esc3(request)}"><label for="k">Access key</label><input id="k" name="key" type="password" autocomplete="off" required autofocus>${error62 ? `<p class="bad" role="alert">${esc3(error62)}</p>` : ""}<button>Connect</button></form>`);
   };
   const notice = (title, text) => door.hosted ? hostedPages.notice(title, text) : page2(title, `<h1>${esc3(title)}</h1><p>${esc3(text)}</p>`);
-  const html = (res, status, body) => res.status(status).set({ "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'", "x-frame-options": "DENY", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-store, no-transform" }).type("html").send(body);
+  const html = (res, status, body) => res.status(status).set({ "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:; frame-ancestors 'none'; base-uri 'none'", "x-frame-options": "DENY", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-store, no-transform" }).type("html").send(body);
   const tokens = (clientId, grant) => ({ access_token: sign("access", { clientId, grant }, HOUR2), refresh_token: sign("refresh", { clientId, grant }, 90 * 24 * HOUR2), token_type: "bearer", expires_in: HOUR2 });
   const readCode = (client, code) => {
     const c = open2("code", code);
@@ -69686,9 +69810,9 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
     const body = req.body ?? {}, r = open2("request", body.request);
     if (!r) return html(res, 400, door.hosted ? notice("Cette page a expir\xE9", "Relancez la connexion depuis votre assistant.") : notice("This page has expired", "Start the connection again from your assistant."));
     for (const [ip, a] of attempts) if (a.since < now() - 600) attempts.delete(ip);
-    const mine = attempts.get(req.ip) ?? { since: now(), n: 0 };
+    const from = sender(req.ip), mine = attempts.get(from) ?? { since: now(), n: 0 };
     if (mine.n >= 10) return html(res, 429, consent(body.request, door.hosted ? "Trop d\u2019essais. Attendez dix minutes." : "Too many attempts. Wait ten minutes.", body));
-    attempts.set(req.ip, mine);
+    attempts.set(from, mine);
     mine.n++;
     let grant;
     try {
@@ -69696,7 +69820,7 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
     } catch (e) {
       return html(res, 401, consent(body.request, e instanceof AcdError ? e.message : "Error", body));
     }
-    attempts.delete(req.ip);
+    mine.n--;
     const to = new URL(r.redirectUri);
     to.searchParams.set("code", sign("code", { id: randomUUID(), clientId: r.clientId, redirectUri: r.redirectUri, challenge: r.challenge, grant }, 300));
     if (r.state !== void 0) to.searchParams.set("state", r.state);
@@ -69722,13 +69846,19 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
     }
   });
   let running = 0;
-  app.post("/mcp", signedIn, import_express4.default.json({ limit: "2mb" }), async (req, res) => {
-    const busy = running >= 60;
-    if (busy || door.slowDown(req.grant)) return res.status(busy ? 503 : 429).set("retry-after", "30").json({ jsonrpc: "2.0", id: null, error: { code: -32002, message: "Too many requests at once. Try again in a moment." } });
+  app.post("/mcp", signedIn, import_express4.default.json({ limit: door.hosted ? "200kb" : "2mb" }), async (req, res) => {
+    if (door.hosted && Array.isArray(req.body)) return res.status(400).json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Send one message at a time." } });
+    const slow = door.slowDown(req.grant), task = !slow && door.task?.(req.grant), busy = door.task ? !slow && !task : running >= 60;
+    if (busy || slow) return res.status(busy ? 503 : 429).set("retry-after", "30").json({ jsonrpc: "2.0", id: null, error: { code: -32002, message: "Too many requests at once. Try again in a moment." } });
     running++;
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: void 0, enableJsonResponse: true }), server = createServer3(door.acd(req.grant, publicUrl));
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: void 0, enableJsonResponse: true }), server = createServer3(door.acd(req.grant, publicUrl, task));
+    const last = task && setTimeout(() => res.headersSent ? res.destroy() : res.status(504).json({ jsonrpc: "2.0", id: null, error: { code: -32003, message: "This took too long." } }), task.time + 3e3);
     res.on("close", () => {
       running--;
+      if (task) {
+        clearTimeout(last);
+        task.end();
+      }
       transport.close();
       server.close();
     });
@@ -69963,7 +70093,7 @@ async function writeOperation(acd, { operation, dossier: dossier2, params, query
 }
 
 // server/index.js
-var VERSION = "0.3.0";
+var VERSION = "0.3.1";
 var MAX_ANSWER = 6e4;
 var compact = (key, value) => value === null || value === "" || (key === "debit" || key === "credit") && value === 0 || Array.isArray(value) && !value.length && key === "due" ? void 0 : value;
 var table = (list, columns2) => ({ columns: columns2, rows: list.map((x) => columns2.map((c) => x[c] ?? "")) });
@@ -70100,6 +70230,7 @@ function createServer2(acd) {
     if (!o) throw new AcdError(`Not an operation this server may call: ${x.operation}`);
     if (!o.write) throw new AcdError("This operation reads: use read_operation.");
     if (/\/compta\/(ecriture|comptes\/)/.test(x.operation)) throw new AcdError("Use create_entries, letter_lines or create_account, which check the values first.");
+    acd.mustName(x.operation, x.dossier);
     if (!o.form) return writeOperation(acd, x);
     if (!x.file) throw new AcdError('This operation uploads a document: give "file".');
     const bytes = await readShared(acd.folder, x.file), field = Object.keys(o.body).find((k) => o.body[k] === "file").replace("*", "");

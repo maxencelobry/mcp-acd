@@ -12,8 +12,16 @@ export const LEDGERS = { general: 'generaux', customers: 'clients', suppliers: '
 export function day(v) {
   const s = String(v ?? '');
   const fr = /^(\d{2})\/(\d{2})\/(\d{4})/.exec(s);
-  if (fr) return `${fr[3]}-${fr[2]}-${fr[1]}`;
-  return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : null;
+  const d = fr ? `${fr[3]}-${fr[2]}-${fr[1]}` : /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : '', t = Date.parse(`${d}T00:00:00Z`);
+  // 13/2025 or 30 February is no date: counting months from one would never end.
+  return t && new Date(t).toISOString().startsWith(d) ? d : null;
+}
+
+/** Lines by account, by amount… Each group grows in place: copying it for every line froze the server on a large one. */
+export function groupBy(list, key) {
+  const groups = new Map();
+  for (const x of list) { const k = key(x), g = groups.get(k); if (g) g.push(x); else groups.set(k, [x]); }
+  return groups;
 }
 export const today = () => new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date());
 const addDays = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
@@ -73,7 +81,7 @@ export async function ledgerLines(acd, dossier, { ledger = 'general', prefix, pe
   const lines = [];
   for (const p of periods) {
     const list = await acd.call(`POST /v2/compta/grandlivre/${LEDGERS[ledger]}`, { dossier, body: { ...filter(p, accounts, opening), RecupererEcheances: dueDates, RecupererEcritureId: ids } }) ?? [];
-    lines.push(...list.map(entryLine).filter(x => x.account && x.date && x.date <= p.to));
+    for (const l of list) { const x = entryLine(l); if (x.account && x.date && x.date <= p.to) lines.push(x); }
   }
   return lines;
 }
@@ -148,8 +156,7 @@ export function openItems(lines, invoiceSide) {
   for (const l of lines) if (code(l)) groups.set(key(l), (groups.get(key(l)) ?? 0) + l.debit - l.credit);
   // A lettered group is settled only if it balances within what was read: a payment booked ahead does not count yet.
   const open = lines.filter(l => !(code(l) && Math.abs(groups.get(key(l))) < 0.005));
-  const parties = new Map();
-  for (const l of open) parties.set(l.account, [...(parties.get(l.account) ?? []), l]);
+  const parties = groupBy(open, l => l.account);
   const amount = l => (invoiceSide === 'credit' ? l.credit - l.debit : l.debit - l.credit);
   return [...parties].map(([account, ls]) => {
     let paid = -ls.filter(l => amount(l) < 0).reduce((t, l) => t + amount(l), 0);
@@ -186,8 +193,7 @@ export async function openInvoices(acd, dossier, { ledger, asOf, top = 12, each 
 export async function possibleDuplicates(acd, dossier, { from, to, minimum = 50, top = 30 }) {
   const periods = split(await fiscalYears(acd, dossier), from, to);
   const lines = (await ledgerLines(acd, dossier, { ledger: 'suppliers', periods, opening: false })).filter(l => l.journal !== 'AN' && l.credit >= minimum && l.credit > 0);
-  const groups = new Map(), found = [];
-  for (const l of lines) { const k = `${l.account}|${l.credit}`; groups.set(k, [...(groups.get(k) ?? []), l]); }
+  const groups = groupBy(lines, l => `${l.account}|${l.credit}`), found = [];
   for (const g of groups.values()) {
     if (g.length < 2) continue;
     g.sort((x, y) => x.date.localeCompare(y.date));
@@ -214,15 +220,17 @@ export async function clientFiles(acd, search = '', limit = 50) {
   const plain = s => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   const card = d => ({ code: d.Code, name: [d.Nom, d.Prenom].filter(Boolean).join(' '), siret: d.SIRET ?? '', city: d.Ville ?? '' });
   if (acd.singleFile) return { total: 1, files: [card(await acd.call('GET /v1/sessions/dossier'))], note: 'An ACD API key opens a single client file.' };
+  // The card alone is kept: a page of 500 files holds far more than is shown.
+  const cards = list => list.filter(d => d.Genre?.Client !== false).map(card);
   let all = [];
   try {
     for (let offset = 0; offset < 20_000; offset += 500) {
       const p = await acd.call('GET /v2/dossiers', { query: { limit: 500, offset } });
-      all.push(...p.Resultats);
+      all.push(...cards(p.Resultats));
       if (offset + 500 >= p.Pagination.Total) break;
     }
-  } catch { all = await acd.call('GET /v1/dossiers') ?? []; } // an older i-Suite has no v2
+  } catch { all = cards(await acd.call('GET /v1/dossiers') ?? []); } // an older i-Suite has no v2
   const words = plain(search).split(/\s+/).filter(Boolean);
-  const seen = all.filter(d => d.Genre?.Client !== false).map(card).filter(d => words.every(w => plain(`${d.code} ${d.name} ${d.siret} ${d.city}`).includes(w)));
+  const seen = all.filter(d => words.every(w => plain(`${d.code} ${d.name} ${d.siret} ${d.city}`).includes(w)));
   return { total: seen.length, files: seen.slice(0, limit), ...(seen.length > limit ? { note: `First ${limit} only: narrow the search.` } : {}) };
 }

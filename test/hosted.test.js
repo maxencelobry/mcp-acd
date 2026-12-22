@@ -2,14 +2,15 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, writeFile } from 'node:fs/promises';
-import { createServer as createNode } from 'node:http';
+import { createServer as createNode, request as plain } from 'node:http';
+import { createServer as createTcp } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after, before } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { hostedAccess, isPublicAddress, mayGoBackTo, newCode, newFirm, publicFetch, publicLookup, readFirms, readHostedConfig } from '../server/hosted.js';
-import { createHttpApp, sealer } from '../server/http.js';
+import { createHttpApp, sealer, sender } from '../server/http.js';
 import { createServer } from '../server/index.js';
 
 const BACK = 'https://claude.ai/api/mcp/auth_callback', SECRET = 's'.repeat(48), codeA = newCode(), codeB = newCode(), a = newFirm('Cabinet A', codeA), b = newFirm('Cabinet B', codeB);
@@ -103,6 +104,90 @@ test('ten failures close the page to an address, not to the others', async () =>
   assert.equal((await approve(client, A, '5.5.5.5')).status, 302);
 });
 
+test('a success does not wipe the failures before it, and an IPv6 subscriber counts as one', async () => {
+  const client = await register();
+  for (let i = 0; i < 9; i++) await approve(client, { ...A, code: 'NO' }, `2001:db8:0:1::${i}`);
+  assert.equal((await approve(client, A, '2001:db8:0:1:5::1')).status, 302);
+  assert.equal((await approve(client, { ...A, code: 'NO' }, '2001:db8:0:1:6::1')).status, 401);
+  assert.equal((await approve(client, A, '2001:db8:0:1:7::1')).status, 429);
+  assert.equal((await approve(client, A, '2001:db8:0:2::1')).status, 302);
+  assert.deepEqual([sender('1.2.3.4'), sender('::ffff:1.2.3.4'), sender('2001:db8::1'), sender('2001:db8:0:0:9:9:9:9')], ['1.2.3.4', '::ffff:1.2.3.4', '2001:db8:0:0', '2001:db8:0:0']);
+});
+
+test('the page opens the whole ACD by default, and says where a lone key goes', async () => {
+  const client = await register(), html = await opened(client);
+  assert.match(html, /value="user" id="w-user" checked/);
+  assert.ok(html.indexOf('Tout votre ACD') < html.indexOf('Un seul dossier'));
+  const lone = await (await approve(client, { ...A, key: '', way: 'user', password: 'typed-here' }, '7.7.7.7')).text();
+  assert.ok(/role="alert">[^<]*Un seul dossier/.test(lone) && !lone.includes('typed-here'));
+  assert.match(await (await approve(client, { ...A, key: '' }, '7.7.7.7')).text(), /Il manque la clé API/);
+});
+
+// One firm may do what it likes to itself. These tests are about the others.
+async function crowded(acd, options = {}) {
+  const firms = { active: id => id !== 'gone', byCode: () => null }, web = createNode((q, r) => app(q, r));
+  await new Promise(done => web.listen(0, '127.0.0.1', done));
+  const at = `http://127.0.0.1:${web.address().port}`, access = hostedAccess({ firms }, { send: acd, ...options }), app = createHttpApp({ secret: SECRET, publicUrl: at }, { access, createServer });
+  const token = (firm, more = { key: 'k' }) => sealer(SECRET).sign('access', { clientId: 'c', grant: { firm, url: `https://${firm}.test/cnx`, ...more } }, 600);
+  const post = (t, body, more = {}) => fetch(`${at}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${t}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify(body), ...more });
+  const tool = (name, args = {}, id = 1) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+  return { access, token, post, tool, close: () => { web.closeAllConnections(); web.close(); } };
+}
+const answer = (d, more = {}) => new Response(typeof d === 'string' ? d : JSON.stringify(d), { headers: { 'content-type': 'application/json' }, ...more });
+const never = signal => new Promise((_, no) => signal.addEventListener('abort', () => no(new Error('aborted'))));
+
+test('a firm whose ACD is silent takes ten places, not everyone’s, and gives them back when it leaves', async () => {
+  let asked = 0;
+  const s = await crowded((u, { signal }) => (u.includes('//a.test') ? (asked++, never(signal)) : answer({ Code: 'D', Nom: 'B' }))), a1 = s.token('a'), leave = new AbortController();
+  const waiting = Array.from({ length: 10 }, (_, i) => s.post(a1, s.tool('list_client_files', {}, i), { signal: leave.signal }).catch(e => e.name));
+  await new Promise(r => setTimeout(r, 400));
+  assert.equal((await s.post(a1, s.tool('list_client_files'))).status, 503);
+  assert.match(await (await s.post(s.token('b'), s.tool('list_client_files'))).text(), /\\"name\\":\\"B/);
+  leave.abort();
+  await Promise.all(waiting);
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal(asked, 1, 'the nine calls behind the first never leave once their asker is gone');
+  assert.equal((await s.post(a1, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).status, 200);
+  s.close();
+});
+
+test('a request has an end, one message, and a bounded reading', async () => {
+  const s = await crowded((u, { signal }) => (u.includes('//a.test') ? never(signal) : u.includes('authentification') ? answer({ UUID: 'u' }) : answer(`{"Resultats":[{"Code":"D"}],"Pagination":{"Total":99999},"x":"${'x'.repeat(11 * 1024 * 1024)}"}`)), { deadline: 500 });
+  assert.match(await (await s.post(s.token('a'), s.tool('list_client_files'))).text(), /took too long/);
+  assert.equal((await s.post(s.token('a'), [s.tool('list_client_files'), s.tool('list_client_files', {}, 2)])).status, 400);
+  assert.equal((await s.post(s.token('a'), s.tool('list_client_files', { search: 'x'.repeat(300_000) }))).status, 400);
+  s.close();
+  const wide = await crowded((u) => (u.includes('authentification') ? answer({ UUID: 'u' }) : answer(`{"Resultats":[{"Code":"D"}],"Pagination":{"Total":99999},"x":"${'x'.repeat(11 * 1024 * 1024)}"}`)));
+  assert.match(await (await wide.post(wide.token('b', { user: 'u', password: 'p' }), wide.tool('list_client_files'))).text(), /reads too much/);
+  wide.close();
+});
+
+test('the limits follow the firm, whatever the number of its accesses, and spare the others', async () => {
+  const { access, close } = await crowded(() => answer([]));
+  for (let i = 0; i < 300; i++) assert.equal(access.slowDown({ firm: 'a', key: `k${i}` }), false);
+  assert.equal(access.slowDown({ firm: 'a', key: 'new' }), true);
+  assert.equal(access.slowDown({ firm: 'b', key: 'new' }), false);
+  const file = Buffer.alloc(16 * 1024 * 1024), of = firm => access.acd({ firm, url: 'https://a.test/cnx', key: 'k' }, 'https://x.test');
+  of('a').keepFile('1', file);
+  assert.throws(() => of('a').keepFile('2', file), /Too many files/);
+  const { download } = of('b').keepFile('1', file), key = of('gone').keepFile('x', Buffer.from('x')).download.split('/').at(-1);
+  assert.equal((await access.file(download.split('/').at(-1))).size, file.length);
+  await assert.rejects(access.file(key), /expired/); // its firm is no longer on the list
+  close();
+});
+
+test('whatever a server answers, the call ends and the process lives', async () => {
+  const raw = { 600: 'HTTP/1.1 600 X\r\ncontent-length: 0\r\n\r\n', '000': 'HTTP/1.1 000 X\r\ncontent-length: 0\r\n\r\n', 101: 'HTTP/1.1 101 X\r\nconnection: upgrade\r\nupgrade: foo\r\n\r\n', short: 'HTTP/1.1 200 OK\r\ncontent-length: 20\r\n\r\nab', none: '', large: `HTTP/1.1 200 OK\r\ncontent-length: 200\r\n\r\n${'x'.repeat(200)}`, 302: 'HTTP/1.1 302 X\r\nlocation: https://127.0.0.1/\r\ncontent-length: 0\r\n\r\n', ok: 'HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok', 204: 'HTTP/1.1 204 No Content\r\n\r\n' };
+  const tcp = createTcp(c => { c.on('error', () => {}); c.once('data', d => c.end(raw[/\/(\w+) HTTP/.exec(d)[1]])); });
+  await new Promise(done => tcp.listen(0, '127.0.0.1', done));
+  const request = (u, o, back) => plain({ ...o, host: '127.0.0.1', port: tcp.address().port, path: u.pathname, agent: false, lookup: undefined }, back);
+  const get = k => Promise.race([publicFetch(`https://a.test/${k}`, { method: 'GET', max: 100 }, { request }), new Promise((_, no) => setTimeout(() => no(new Error('never settles')), 3000).unref())]);
+  for (const k of ['600', '000', '101', 'short', 'none', 'large', '302']) await assert.rejects(get(k), e => !/never settles/.test(e.message), k);
+  assert.equal(await (await get('ok')).text(), 'ok');
+  assert.equal((await get('204')).status, 204);
+  tcp.close();
+});
+
 test('removing a firm cuts it off at once, and leaves the others', async () => {
   const ta = await tokensFor(A), tb = await tokensFor(B);
   await new Promise(r => setTimeout(r, 20));
@@ -111,6 +196,20 @@ test('removing a firm cuts it off at once, and leaves the others', async () => {
   assert.equal((await fetch(`${url}/token`, form({ grant_type: 'refresh_token', client_id: ta.client.client_id, refresh_token: ta.refresh_token }))).status, 400);
   await (await connect(tb.access_token)).close();
   assert.equal((await fetch(`${url}/token`, form({ grant_type: 'refresh_token', client_id: tb.client.client_id, refresh_token: tb.refresh_token }))).status, 200);
+  await writeFile(file, JSON.stringify([a, b]));
+});
+
+test('a code tied to an ACD address opens no other, even with an access already given', async () => {
+  const code = newCode(), tied = newFirm('Cabinet A', code, 'https://A.test/CNX1/page?x=1'), typed = { ...A, code };
+  assert.equal(tied.acd, 'https://a.test/cnx1');
+  assert.throws(() => newFirm('x', code, 'a.test'), /full ACD address/);
+  await writeFile(file, JSON.stringify([tied, b]));
+  const t = await tokensFor(typed), client = await register();
+  await (await connect(t.access_token)).close();
+  for (const url of ['https://b.test/cnx1', 'https://a.test/cnx2']) assert.match(await (await approve(client, { ...typed, url, key: 'key-b' }, '8.8.8.1')).text(), /réservé à l’adresse ACD/);
+  assert.match(await (await approve(client, { ...typed, url: 'a.test' }, '8.8.8.1')).text(), /pas complète/);
+  await writeFile(file, JSON.stringify([{ ...tied, acd: 'https://a.test/cnx-moved' }, b]));
+  await assert.rejects(connect(t.access_token));
   await writeFile(file, JSON.stringify([a, b]));
 });
 
@@ -123,7 +222,7 @@ test('a list that cannot be read lets nobody in', async () => {
 
 test('sign-in only goes back to known assistants', async () => {
   for (const ok of [BACK, 'https://claude.com/api/mcp/auth_callback', 'https://chatgpt.com/connector_platform_oauth_redirect', 'https://chatgpt.com/connector/oauth/Ab_1-2', 'https://callback.mistral.ai/v1/integrations_auth/oauth2_callback', 'https://global.consent.azure-apim.net/redirect/abc-1', 'http://localhost:3118/callback', 'http://127.0.0.1:33418/', 'cursor://anysphere.cursor-mcp/oauth/callback']) assert.ok(mayGoBackTo(ok), ok);
-  for (const no of ['https://evil.test/', 'https://claude.ai.evil.test/api/mcp/auth_callback', 'https://claude.ai/other', 'https://claude.ai@evil.test/api/mcp/auth_callback', 'http://localhost.evil.test/cb', 'http://localhost@evil.test/cb', 'https://chatgpt.com/connector/oauth/../../x', 'javascript:alert(1)', `${BACK}\n`]) assert.ok(!mayGoBackTo(no), no);
+  for (const no of ['https://evil.test/', 'https://claude.ai.evil.test/api/mcp/auth_callback', 'https://claude.ai/other', 'https://vscode.dev/redirect', 'https://claude.ai@evil.test/api/mcp/auth_callback', 'http://localhost.evil.test/cb', 'http://localhost@evil.test/cb', 'https://chatgpt.com/connector/oauth/../../x', 'javascript:alert(1)', `${BACK}\n`]) assert.ok(!mayGoBackTo(no), no);
   assert.equal((await register('https://evil.test/')).status, 400);
 });
 
@@ -150,7 +249,7 @@ test('the pages: the button for Claude carries the address, and nothing is loade
   const r = await fetch(`${url}/`), html = await r.text();
   assert.ok(html.includes(`connectorUrl=${encodeURIComponent(`${url}/mcp`)}`));
   assert.match(r.headers.get('content-security-policy'), /default-src 'none'/);
-  for (const p of [html, await (await fetch(`${url}/confidentialite`)).text(), await opened(await register())]) assert.ok(!/<script|src=|@import|url\(/.test(p));
+  for (const p of [html, await (await fetch(`${url}/confidentialite`)).text(), await opened(await register())]) assert.ok(!/<script|src=|@import|url\((?!data:)/.test(p));
   const meta = await (await fetch(`${url}/.well-known/oauth-authorization-server`)).json();
   assert.ok(meta.issuer === url && meta.authorization_response_iss_parameter_supported);
 });

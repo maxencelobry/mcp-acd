@@ -17,7 +17,7 @@ import { createHttpApp, readHttpConfig } from './http.js';
 import { renderReport } from './report.js';
 import * as w from './writing.js';
 
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 const MAX_ANSWER = 60_000;
 
 // Every character returned is paid for by the user, again at each turn of the conversation. So empty fields are dropped,
@@ -150,6 +150,7 @@ export function createServer(acd) {
     if (!o) throw new AcdError(`Not an operation this server may call: ${x.operation}`);
     if (!o.write) throw new AcdError('This operation reads: use read_operation.');
     if (/\/compta\/(ecriture|comptes\/)/.test(x.operation)) throw new AcdError('Use create_entries, letter_lines or create_account, which check the values first.');
+    acd.mustName(x.operation, x.dossier);
     if (!o.form) return w.writeOperation(acd, x);
     if (!x.file) throw new AcdError('This operation uploads a document: give "file".');
     const bytes = await readShared(acd.folder, x.file), field = Object.keys(o.body).find(k => o.body[k] === 'file').replace('*', '');
