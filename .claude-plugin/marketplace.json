@@ -13,7 +13,7 @@
       "description": "Analyse, review and keep ACD (i-Suite Expert) accounting files from Claude. Unofficial."
     },
     {
-      "name": "mcp-acd-review",
+      "name": "acd-file-review",
       "source": "./directory",
       "description": "Review a French accounting file from an FEC, balance or ledger exported from ACD. Instructions only, no program. Unofficial."
     }

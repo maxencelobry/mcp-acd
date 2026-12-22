@@ -1,5 +1,5 @@
 {
-  "name": "mcp-acd-review",
+  "name": "acd-file-review",
   "displayName": "File review for ACD users",
   "version": "0.1.0",
   "description": "Review a French accounting file before closing, from an FEC, trial balance or ledger exported from ACD (i-Suite Expert). Unofficial.",

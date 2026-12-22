@@ -7,7 +7,7 @@ A skill for French accounting firms. Give Claude an export of a client file and 
 ## Install
 
 ```
-/plugin install mcp-acd-review --marketplace maxencelobry/mcp-acd
+/plugin install acd-file-review --marketplace maxencelobry/mcp-acd
 ```
 
 ## How to use it
