@@ -31,6 +31,12 @@ export const text = (v, max = 200) => (['string', 'number'].includes(typeof v) ?
 const addDays = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
 
+/** A list, or an error: a message, nothing, or half an answer must never read as "no entry". */
+const rows = (x, ...amounts) => {
+  if (!Array.isArray(x) || (amounts.length && x.some(l => !amounts.some(f => Number.isFinite(l?.[f]))))) throw new AcdError('ACD sent something other than the entries asked for: nothing was read. This is not a zero.');
+  return x;
+};
+
 export async function fiscalYears(acd, dossier) {
   const list = await acd.call('GET /v1/compta/exercices', { dossier }) ?? [];
   const years = list.map(e => ({ start: day(e.DateDebut), end: day(e.DateFin), current: Boolean(e.Courant) })).filter(e => e.start && e.end).sort((a, b) => a.start.localeCompare(b.start));
@@ -60,11 +66,12 @@ const filter = ({ from, to }, accounts, opening = true) => ({ ...accounts, DateD
 const accountRange = (ledger, prefix) => {
   if (!prefix) return ledger === 'general' ? { CptDebut: '1', CptFin: `9${Z.slice(1)}` } : { CptDebut: '0', CptFin: Z };
   if (prefix.length > 13) throw new AcdError('An ACD account number has 13 characters at most.');
-  return { CptDebut: prefix, CptFin: prefix + Z.slice(prefix.length) };
+  const start = prefix.toUpperCase(); // third-party codes are capitals
+  return { CptDebut: start, CptFin: start + Z.slice(start.length) };
 };
 
 export async function trialBalance(acd, dossier, { ledger = 'general', prefix, period, opening = true }) {
-  const list = await acd.call(`POST /v1/compta/balance/${LEDGERS[ledger]}`, { dossier, body: filter(period, accountRange(ledger, prefix), opening) }) ?? [];
+  const list = rows(await acd.call(`POST /v1/compta/balance/${LEDGERS[ledger]}`, { dossier, body: filter(period, accountRange(ledger, prefix), opening) }), 'Deb', 'Cre');
   return list.filter(x => x.Code).map(l => ({ account: text(l.Code, 40), name: text(l.Lib), debit: round(l.Deb), credit: round(l.Cre), balance: round(l.Deb - l.Cre) }));
 }
 
@@ -89,18 +96,20 @@ export async function ledgerLines(acd, dossier, { ledger = 'general', prefix, pe
     accounts = { CptDebut: codes[0], CptFin: codes.at(-1) };
   }
   const lines = [];
-  const read = async (p, withOpening) => {
+  const read = async (p, withOpening, later) => {
     let list;
-    try { list = await acd.call(`POST /v2/compta/grandlivre/${LEDGERS[ledger]}`, { dossier, body: { ...filter(p, accounts, withOpening), RecupererEcheances: dueDates, RecupererEcritureId: ids } }) ?? []; } catch (e) {
+    try { list = rows(await acd.call(`POST /v2/compta/grandlivre/${LEDGERS[ledger]}`, { dossier, body: { ...filter(p, accounts, withOpening), RecupererEcheances: dueDates, RecupererEcritureId: ids } }), 'DebE', 'DebOrg', 'CreE', 'CreOrg'); } catch (e) {
       // The shared server bounds each answer: a large client file is then read month by month.
       const months = e.tooLarge ? byMonth(p) : [];
       if (months.length < 2 || months.at(-1).to < p.to) throw e;
-      for (const [i, m] of months.entries()) await read(m, withOpening && !i);
+      for (const [i, m] of months.entries()) await read(m, withOpening && !i, later);
       return;
     }
-    for (const l of list) { const x = entryLine(l); if (x.account && x.date && x.date <= p.to && (withOpening || x.date >= p.from)) lines.push(x); }
+    if (list.some(l => l.Cpt && !day(l.DteEcr))) throw new AcdError('Some entry lines came without a date: the total would be wrong.');
+    for (const l of list) { const x = entryLine(l); if (later && x.journal === 'AN') continue; if (x.account && x.date && x.date <= p.to && (withOpening || x.date >= p.from)) lines.push(x); }
   };
-  for (const p of periods) await read(p, opening);
+  // The second year opens with what the first one closed on: counting both would double it.
+  for (const [i, p] of periods.entries()) await read(p, opening, i > 0);
   return lines;
 }
 
@@ -110,7 +119,7 @@ async function openingCarried(acd, dossier, year) {
   const withThem = await trialBalance(acd, dossier, { period });
   let without;
   try { without = await trialBalance(acd, dossier, { period, opening: false }); } catch (e) {
-    if (/refuses this period/.test(e.message)) return true; // refused on a closed year, so it was carried over
+    if (/refuses this period|Aucune valeur donn/.test(e.message)) return true; // refused on a closed year, so it was carried over
     throw e;
   }
   return JSON.stringify(withThem) !== JSON.stringify(without);
@@ -121,12 +130,19 @@ export async function chain(acd, dossier, years, to) {
   let i = years.findIndex(e => to >= e.start && to <= e.end);
   if (i < 0) throw new AcdError(`No fiscal year holds ${to}. ${range(years)}`);
   const parts = [{ from: years[i].start, to }];
-  while (i > 0 && parts.length < 3 && !(await openingCarried(acd, dossier, years[i]))) { i--; parts.unshift({ from: years[i].start, to: years[i].end }); }
+  while (i > 0 && parts.length < 6 && !(await openingCarried(acd, dossier, years[i]))) { i--; parts.unshift({ from: years[i].start, to: years[i].end }); }
   return parts;
 }
 
 export const inClass = (list, ...prefixes) => list.filter(x => prefixes.some(p => x.account.startsWith(p)));
 const CASH = ['512', '514', '517', '53'];
+
+/** The last month typed, "YYYY-MM", from what each journal says ("MM/YYYY"); null when ACD does not tell. */
+export async function lastMonthBooked(acd, dossier) {
+  const journals = await acd.call('GET /v1/compta/journal', { dossier });
+  if (!Array.isArray(journals)) return null;
+  return journals.map(j => /^(\d{2})\/(\d{4})$/.exec(j?.PeriodeDerniereSaisie ?? '')).filter(Boolean).map(m => `${m[2]}-${m[1]}`).filter(m => m <= today().slice(0, 7)).sort().at(-1) ?? null;
+}
 
 export async function keyFigures(acd, dossier, count = 3) {
   const years = await fiscalYears(acd, dossier), now = today(), latest = defaultYear(years, now), out = [];
@@ -138,7 +154,9 @@ export async function keyFigures(acd, dossier, count = 3) {
     const income = round(-sum(inClass(b, '7'), x => x.balance)), expenses = sum(inClass(b, '6'), x => x.balance);
     out.push({ fiscalYear: `${y.start} to ${y.end}`, asOf: to, revenue: round(-sum(inClass(b, '70'), x => x.balance)), totalIncome: income, totalExpenses: expenses, netResult: round(income - expenses), bankAndCash: sum(cash, x => x.balance) });
   }
-  return { accounts: 'revenue 70, income 7, expenses 6, bank and cash 512 514 517 53', years: out };
+  let last = null;
+  try { last = await lastMonthBooked(acd, dossier); } catch (e) { if (!(e instanceof AcdError)) throw e; } // the figures do not depend on it
+  return { accounts: 'revenue 70, income 7, expenses 6, bank and cash 512 514 517 53', lastMonthBooked: last, asOfMeans: 'Everything booked up to that day. Bookkeeping may have stopped earlier: see lastMonthBooked, and say so.', years: out };
 }
 
 /** `known`: the entry lines of the later period, when they were already read. */
@@ -147,7 +165,8 @@ export async function comparePeriods(acd, dossier, { prefix = '6', before, after
   // Movements only: opening balances explain no change.
   const read = async p => (await ledgerLines(acd, dossier, { prefix, periods: split(years, p.from, p.to), opening: false })).filter(l => l.journal !== 'AN');
   const lines = { before: await read(before), after: known ? known.filter(l => l.account.startsWith(prefix) && l.journal !== 'AN') : await read(after) };
-  const net = l => l.debit - l.credit, accounts = new Map();
+  // Sales are booked in credit: turned round, so that a fall in sales reads as a fall.
+  const way = prefix.startsWith('7') ? -1 : 1, net = l => way * (l.debit - l.credit), accounts = new Map();
   for (const side of ['before', 'after']) for (const l of lines[side]) {
     const a = accounts.get(l.account) ?? { account: l.account, name: l.accountName, before: 0, after: 0 };
     a[side] += net(l);
@@ -157,7 +176,8 @@ export async function comparePeriods(acd, dossier, { prefix = '6', before, after
   const largest = (side, account) => lines[side].filter(l => l.account === account).sort((x, y) => Math.abs(net(y)) - Math.abs(net(x))).slice(0, 3).map(({ date, journal, piece, label, debit, credit }) => ({ date, journal, piece, label, debit, credit }));
   const a = sum(lines.before, net), b = sum(lines.after, net);
   return {
-    sign: 'Debit minus credit: an expense is positive, income is negative.',
+    accountsCompared: prefix, before: split(years, before.from, before.to), after: split(years, after.from, after.to),
+    sign: way < 0 ? 'Credit minus debit: income is positive, so a negative change is a fall.' : 'Debit minus credit: an expense is positive, income is negative.',
     total: { before: a, after: b, change: round(b - a), percent: a ? round(((b - a) / Math.abs(a)) * 100) : null },
     accounts: changed.slice(0, top).map((x, i) => (i < 5 ? { ...x, largestEntries: { before: largest('before', x.account), after: largest('after', x.account) } } : x)),
     otherAccounts: Math.max(0, changed.length - top),
@@ -192,8 +212,11 @@ export function openItems(lines, invoiceSide) {
 
 export async function openInvoices(acd, dossier, { ledger, asOf, top = 12, each = 5 }) {
   const years = await fiscalYears(acd, dossier), now = today(), latest = defaultYear(years, now);
-  const date = asOf ?? (latest.end < now ? latest.end : now);
+  // Until the past year is closed ACD still calls it current: what was paid since would look unpaid.
+  const date = asOf ?? (years.some(y => now >= y.start && now <= y.end) || latest.end >= now ? now : latest.end);
   const lines = await ledgerLines(acd, dossier, { ledger, periods: await chain(acd, dossier, years, date), dueDates: true });
+  // Some files keep one single account for everybody: an empty third-party ledger is then no proof that nothing is owed.
+  const collective = lines.length ? 0 : sum(await trialBalance(acd, dossier, { prefix: ledger === 'suppliers' ? '401' : '411', period: { from: years.find(y => date >= y.start && date <= y.end).start, to: date } }), x => x.balance);
   const parties = openItems(lines, ledger === 'suppliers' ? 'credit' : 'debit');
   // The due date entered in ACD, else thirty days after the invoice (the legal default, art. L441-10 C. com.).
   const due = f => f.dueDate ?? addDays(f.date, 30), late = f => daysBetween(due(f), date);
@@ -202,7 +225,7 @@ export async function openInvoices(acd, dossier, { ledger, asOf, top = 12, each 
   for (const k of Object.keys(ageing)) ageing[k] = round(ageing[k]);
   const owing = parties.filter(p => p.open > 0).sort((x, y) => y.open - x.open);
   return {
-    asOf: date, totalOpen: sum(owing, p => p.open), totalAdvances: sum(parties, p => p.advance), ageing,
+    asOf: date, ...(collective ? { warning: `The ${ledger} ledger is empty, but the general account ${ledger === 'suppliers' ? '401' : '411'} holds ${collective}: this file does not keep one account per third party. Do not say that nothing is owed; read that account with ledger.` } : {}), totalOpen: sum(owing, p => p.open), totalAdvances: sum(parties, p => p.advance), ageing,
     method: 'Unlettered lines; unlettered payments settle the oldest invoices first.', dueDatesAssumedAt30Days: owing.flatMap(p => p.invoices).filter(f => !f.dueDate).length,
     parties: owing.slice(0, top).map(p => ({ account: p.account, name: p.name, open: p.open, invoices: p.invoices.slice(0, each).map(f => ({ ...f, dueDate: due(f), dueDateAssumed: !f.dueDate, daysLate: Math.max(0, late(f)) })), otherInvoices: Math.max(0, p.invoices.length - each) })),
     otherParties: Math.max(0, owing.length - top),
@@ -228,7 +251,7 @@ export async function possibleDuplicates(acd, dossier, { from, to, minimum = 50,
 export async function vatReturns(acd, dossier, { from, to }) {
   const periods = split(await fiscalYears(acd, dossier), from, to), returns = [];
   const answer = await acd.call('GET /v1/compta/declarations/tva', { dossier, query: { dateDebut: periods[0].from, dateFin: periods.at(-1).to } });
-  const list = [answer ?? []].flat(); // ACD's own description gives a single return, its server a list
+  const list = [answer ?? []].flat(); if (list.some(d => !d?.Annee || !d?.Mois)) throw new AcdError('ACD sent something other than VAT returns: nothing was read.'); // ACD's own description gives a single return, its server a list
   for (const d of list) returns.push({
     month: `${d.Annee}-${String(d.Mois).padStart(2, '0')}`, regime: d.Regime ?? '', salesExclVat: round(d.HorsTaxe), collected: round(d.TvaCollectee), deductible: round(d.TvaDeductible),
     toPay: round(d.APayer), creditCarried: round(d.AReporter), printed: Boolean(d.Edite), sent: Boolean(d.Teletransmis), booked: Boolean(d.Comptabilise),
@@ -237,7 +260,7 @@ export async function vatReturns(acd, dossier, { from, to }) {
 }
 
 export async function clientFiles(acd, search = '', limit = 50) {
-  const plain = s => text(s, 800).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const plain = s => text(s, 800).normalize('NFD').replace(/\p{M}/gu, '').replace(/[’‘]/g, "'").toLowerCase();
   const card = d => ({ code: text(d.Code, 40), name: [text(d.Nom), text(d.Prenom)].filter(Boolean).join(' '), siret: text(d.SIRET, 40), city: text(d.Ville) });
   if (acd.singleFile) return { total: 1, files: [card(await acd.call('GET /v1/sessions/dossier'))], note: 'An ACD API key opens a single client file.' };
   // The card alone is kept: a page of 500 files holds far more than is shown.

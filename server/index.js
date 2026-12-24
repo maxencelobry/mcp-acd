@@ -81,19 +81,25 @@ export function createServer(acd) {
   tool('fiscal_years', 'Fiscal years', 'Fiscal years of a client file. "current" is the one ACD works on.', { dossier }, x => a.fiscalYears(acd, x.dossier));
   tool('key_figures', 'Key figures', 'Revenue, income, expenses, net result, bank and cash over the last fiscal years.', { dossier, years: z.number().int().min(1).max(6).optional().describe('3 by default') }, x => a.keyFigures(acd, x.dossier, x.years));
   tool('trial_balance', 'Trial balance', 'Trial balance (balance). Without dates: the current fiscal year. Filter by account prefix ("6", "512") whenever you can.', { dossier, ledger: ledger.optional(), accounts: account.optional().describe('Start of the account number'), from: date.optional(), to: date.optional() }, async x => {
-    const periods = a.split(await a.fiscalYears(acd, x.dossier), x.from, x.to);
+    const years = await a.fiscalYears(acd, x.dossier), periods = a.split(years, x.from, x.to);
     if (periods.length > 1) throw new AcdError('A trial balance covers one fiscal year: ask once per year.');
     const list = await a.trialBalance(acd, x.dossier, { ledger: x.ledger, prefix: x.accounts, period: periods[0] });
-    return { period: periods[0], balance: 'debit minus credit, opening balances included', count: list.length, total: a.round(list.reduce((t, l) => t + l.balance, 0)), ...table(list.slice(0, 300), ['account', 'name', 'debit', 'credit', 'balance']), ...(list.length > 300 ? { note: 'First 300 accounts: narrow "accounts".' } : {}) };
+    const [p] = periods, total = a.round(list.reduce((t, l) => t + l.balance, 0)), start = years.find(y => p.from >= y.start && p.from <= y.end).start, ofResult = /^[67]/.test(x.accounts ?? '');
+    const balance = ofResult ? 'debit minus credit'
+      : p.from > start ? `debit minus credit, for this period only: not the balance on ${p.to}. For that, ask from ${start}`
+      : (await a.chain(acd, x.dossier, years, p.to)).length > 1 ? 'debit minus credit, movements of the year only: the opening balances were not carried over yet, so this is not the balance on that date. key_figures and analyse_client add the years before'
+      : 'debit minus credit, opening balances included';
+    const open = !x.accounts && (x.ledger ?? 'general') === 'general' && Math.abs(total) > 0.01;
+    return { period: p, balance, ...(open ? { totalMeans: 'ACD keeps customers and suppliers (40, 41) in their own ledgers: this total is what they hold the other way, not an error in the books.' } : {}), count: list.length, total, ...table(list.slice(0, 300), ['account', 'name', 'debit', 'credit', 'balance']), ...(list.length > 300 ? { note: 'First 300 accounts: narrow "accounts".' } : {}) };
   });
   tool('ledger', 'Ledger', 'Entry lines (grand livre) of an account or a group of accounts, latest first. include_ids gives the line ids that letter_lines needs.', {
     dossier, ledger: ledger.optional(), account: account.describe('Account, or start of an account'), from: date.optional(), to: date.optional(), contains: z.string().max(100).optional().describe('Text to find in the label or piece'),
     unlettered_only: z.boolean().optional(), include_ids: z.boolean().optional(), limit: z.number().int().min(1).max(300).optional().describe('100 by default'),
   }, async x => {
-    const periods = a.split(await a.fiscalYears(acd, x.dossier), x.from, x.to), text = x.contains?.toLowerCase(), limit = x.limit ?? 100;
-    const list = (await a.ledgerLines(acd, x.dossier, { ledger: x.ledger, prefix: x.account, periods, ids: x.include_ids })).filter(l => (!text || `${l.label} ${l.piece}`.toLowerCase().includes(text)) && !(x.unlettered_only && l.lettering)).sort((p, q) => q.date.localeCompare(p.date));
+    const periods = a.split(await a.fiscalYears(acd, x.dossier), x.from, x.to), fold = s => s.normalize('NFD').replace(/\p{M}/gu, '').replace(/[’‘]/g, "'").toLowerCase(), text = x.contains && fold(x.contains), limit = x.limit ?? 100;
+    const list = (await a.ledgerLines(acd, x.dossier, { ledger: x.ledger, prefix: x.account, periods, ids: x.include_ids })).filter(l => (!text || fold(`${l.label} ${l.piece}`).includes(text)) && !(x.unlettered_only && l.lettering)).sort((p, q) => q.date.localeCompare(p.date));
     const total = f => a.round(list.reduce((t, l) => t + l[f], 0));
-    return { periods, count: list.length, totalDebit: total('debit'), totalCredit: total('credit'), ...table(list.slice(0, limit), [...(x.include_ids ? ['lineId'] : []), 'date', 'account', 'journal', 'piece', 'label', 'debit', 'credit', 'lettering']), ...(list.length > limit ? { note: `${limit} lines shown out of ${list.length}. Totals cover them all.` } : {}) };
+    return { periods, count: list.length, totalDebit: total('debit'), totalCredit: total('credit'), ...table(list.slice(0, limit), [...(x.include_ids ? ['lineId'] : []), 'date', 'account', 'journal', 'piece', 'label', 'debit', 'credit', 'lettering']), ...(!list.length ? { note: 'No line found, which is no proof there is none. Customers and suppliers have their own ledger ("ledger": customers or suppliers), and their account is a code: find it with trial_balance on that ledger.' } : {}), ...(list.length > limit ? { note: `${limit} lines shown out of ${list.length}. Totals cover them all.` } : {}) };
   });
   tool('compare_periods', 'Explain a change', 'Compares two periods account by account and shows the entries that weigh the most. For "why did expenses go up?". Take two periods of the same length.', { dossier, accounts: account.optional().describe('Account prefix: "6" (expenses) by default, "70" for sales'), before: period, after: period }, x => a.comparePeriods(acd, x.dossier, { prefix: x.accounts, before: x.before, after: x.after }));
   tool('open_invoices', 'Unpaid invoices', 'What customers owe, or what is owed to suppliers, with ageing. Based on lettering.', { dossier, ledger: z.enum(['customers', 'suppliers']), as_of: date.optional() }, x => a.openInvoices(acd, x.dossier, { ledger: x.ledger, asOf: x.as_of }));
@@ -120,6 +126,7 @@ export function createServer(acd) {
     const periods = a.split(await a.fiscalYears(acd, x.dossier), x.from, x.to);
     if (periods.length > 1) throw new AcdError('A FEC covers one fiscal year: ask once per year.');
     const [p] = periods, { bytes } = await acd.call('POST /v1/compta/fec', { dossier: x.dossier, body: { DateDebut: `${p.from}T00:00:00`, DateFin: `${p.to}T00:00:00` }, raw: true });
+    if (!bytes?.length || bytes[0] === 123) throw new AcdError('ACD did not send a FEC for this period: nothing was saved.');
     return { ...await keep(`FEC ${x.dossier ?? ''} ${p.from} ${p.to}.txt`.replace(/ +/g, ' '), bytes), period: p, bytes: bytes.length, note: 'As ACD made it (ISO-8859-15, tabs). It is not the official file name, and it has not been checked against the tax rules.' };
   });
   tool('download_file', 'Download a document', 'Saves a document of ACD in the exchange folder: document store (ged), inbox tray (tray) or DSN payroll file (dsn). Find its id with search_operations.', { dossier, source: z.enum(['ged', 'tray', 'dsn']), id: z.number().int(), save_as: z.string().max(120) }, async x => {

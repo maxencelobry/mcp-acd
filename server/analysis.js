@@ -1,6 +1,6 @@
 // The heavy analysis, done here rather than by the model: a small model then gets the same figures as a large one, and
 // only has to explain them. Accounts follow the French chart of accounts (plan comptable général).
-import { clientFiles, comparePeriods, day, defaultYear, fiscalYears, chain, groupBy, inClass, ledgerLines, openInvoices, possibleDuplicates, round, sum, today, trialBalance, vatReturns } from './accounting.js';
+import { clientFiles, comparePeriods, day, defaultYear, fiscalYears, chain, groupBy, inClass, lastMonthBooked, ledgerLines, openInvoices, possibleDuplicates, round, sum, today, trialBalance, vatReturns } from './accounting.js';
 import { AcdError } from './acd.js';
 
 // What accounting.js reads of an entry line and of a balance. ACD sends twice as much, and an analysis keeps every
@@ -25,6 +25,8 @@ export function remember(acd) {
 const monthEnd = m => new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0)).toISOString().slice(0, 10);
 const monthsOf = (from, to) => { const out = []; for (let m = from.slice(0, 7); m <= to.slice(0, 7) && out.length < 36;) { out.push(m); const [y, n] = m.split('-').map(Number); m = n === 12 ? `${y + 1}-01` : `${y}-${String(n + 1).padStart(2, '0')}`; } return out; };
 const yearBefore = d => { const y = Number(d.slice(0, 4)) - 1, m = d.slice(0, 7); return d === monthEnd(m) ? monthEnd(`${y}${m.slice(4)}`) : `${y}${d.slice(4)}`; };
+// A return is filed by the 24th of the next month at the latest: before that, it is not late.
+const dueFor = m => { const [y, n] = m.split('-').map(Number); return new Date(Date.UTC(y, n, 24)).toISOString().slice(0, 10); };
 const isOpening = l => l.journal === 'AN';
 
 /** The year studied, and how far its bookkeeping really goes. */
@@ -39,7 +41,7 @@ async function frame(acd, dossier, date) {
   // reading as a collapse.
   const active = lines.filter(l => l.date <= end && /^(60|61|62|70)/.test(l.account)).map(l => l.date.slice(0, 7)).sort().at(-1);
   const to = active && monthEnd(active) < end ? monthEnd(active) : end;
-  return { years, year, to, lines: lines.filter(l => l.date <= to), allLines: lines };
+  return { years, year, to, end, active, lines: lines.filter(l => l.date <= to), allLines: lines };
 }
 
 /** Balances on a date, with the years whose opening balances were not carried over yet added in. */
@@ -71,7 +73,7 @@ function statement(balances) {
 const change = (now, before) => ({ now, before, change: round(now - before), percent: before ? round(((now - before) / Math.abs(before)) * 100) : null });
 
 export async function analyse(source, dossier, { date } = {}) {
-  const acd = remember(source), { years, year, to, lines } = await frame(acd, dossier, date);
+  const acd = remember(source), { years, year, to, end, active, lines } = await frame(acd, dossier, date);
   const balances = await trialBalance(acd, dossier, { period: { from: year.start, to } }), current = statement(balances);
   const pastTo = yearBefore(to), past = years.find(y => pastTo >= y.start && pastTo <= y.end);
   const before = past ? statement(await trialBalance(acd, dossier, { period: { from: past.start, to: pastTo } })) : null;
@@ -87,16 +89,19 @@ export async function analyse(source, dossier, { date } = {}) {
     return { month, revenue, result };
   });
 
+  // Invoices and credit notes, not payments nor cheques sent back: the journals that hold sales and never touch the bank.
+  const bank = new Set(lines.filter(l => /^5[13]/.test(l.account)).map(l => l.journal)), sales = new Set(lines.filter(l => l.account.startsWith('70') && !bank.has(l.journal)).map(l => l.journal));
+  const billed = l => (sales.size ? (sales.has(l.journal) ? l.debit - l.credit : 0) : l.debit);
   const turnover = async p => {
     const by = new Map();
-    for (const l of await ledgerLines(acd, dossier, { ledger: 'customers', periods: [p], opening: false })) if (!isOpening(l) && l.debit) by.set(l.account, { name: l.accountName, total: (by.get(l.account)?.total ?? 0) + l.debit });
-    const all = [...by.values()].sort((a, b) => b.total - a.total), total = all.reduce((t, c) => t + c.total, 0);
+    for (const l of await ledgerLines(acd, dossier, { ledger: 'customers', periods: [p], opening: false })) if (!isOpening(l) && billed(l)) by.set(l.account, { name: l.accountName, total: (by.get(l.account)?.total ?? 0) + billed(l) });
+    const all = [...by.values()].filter(c => round(c.total) > 0).sort((a, b) => b.total - a.total), total = all.reduce((t, c) => t + c.total, 0);
     return { invoicedToNamedCustomers: round(total), top: all.slice(0, 5).map(c => ({ name: c.name, billed: round(c.total), share: round((c.total / total) * 100) })) };
   };
   const moves = comparable ? await comparePeriods(acd, dossier, { prefix: '6', before: { from: past.start, to: pastTo }, after: { from: year.start, to }, top: 5, known: lines }) : null;
 
   const silent = current.revenue > 0 ? months.filter(m => !m.revenue).map(m => m.month) : [];
-  const notes = [to < year.end && `Books are kept up to ${to}; the year ends on ${year.end}.`, silent.length && `No revenue is booked in ${silent.join(', ')}: missing entries or a real stop? Say so before comparing with last year.`].filter(Boolean);
+  const notes = [!active ? 'No sale nor purchase is booked in this period: this is an empty file or late bookkeeping, not a company without activity.' : to < end ? `Books are kept up to ${to}; the year ends on ${year.end}.` : to < year.end && `Studied up to ${to}; the year ends on ${year.end}.`, silent.length && `No revenue is booked in ${silent.join(', ')}: missing entries or a real stop? Say so before comparing with last year.`].filter(Boolean);
   return {
     period: { from: year.start, to }, ...(notes.length ? { notes } : {}),
     comparedWith: comparable ? { from: past.start, to: pastTo } : null,
@@ -123,9 +128,9 @@ const median = l => { const s = [...l].sort((a, b) => a - b); return s.length % 
 /** The checks an accountant runs before closing a file. Each finding carries its evidence and what to look at. */
 export async function review(source, dossier, { date } = {}) {
   const acd = remember(source), { years, year, to, lines, allLines } = await frame(acd, dossier, date);
-  const general = await position(acd, dossier, years, to), findings = [], checks = [];
+  const general = await position(acd, dossier, years, to), findings = [], checks = [], missed = [];
   const add = (severity, topic, amount, finding, evidence, toCheck) => findings.push({ severity, topic, amount: round(amount), finding, evidence, toCheck });
-  const check = async (name, run) => { try { await run(); checks.push(name); } catch (e) { if (!(e instanceof AcdError)) throw e; checks.push(`${name}: could not be read (${e.message})`); } };
+  const check = async (name, run) => { try { await run(); checks.push(name); } catch (e) { missed.push(`${name}: ${e instanceof AcdError ? e.message : 'unexpected answer from ACD'}`); } };
   const show = l => ({ date: l.date, journal: l.journal, piece: l.piece, account: l.account, label: l.label, debit: l.debit, credit: l.credit });
   const list = l => l.sort((a, b) => Math.abs(b.balance) - Math.abs(a.balance)).slice(0, EVIDENCE);
 
@@ -160,7 +165,7 @@ export async function review(source, dossier, { date } = {}) {
   await check('old unpaid invoices', async () => {
     for (const [ledger, topic, advice] of [['customers', 'Customer invoices over 90 days late', 'Chase, or move to doubtful debts (416) and consider a provision.'], ['suppliers', 'Supplier invoices over 90 days late', 'Dispute, missing lettering, or a real debt. Late payment also carries penalties.']]) {
       const o = await openInvoices(acd, dossier, { ledger, asOf: to, top: 1000, each: 1000 }), old = o.parties.flatMap(p => p.invoices.filter(i => i.daysLate > 90).map(i => ({ name: p.name, account: p.account, date: i.date, piece: i.piece, left: i.left, daysLate: i.daysLate }))).sort((a, b) => b.left - a.left);
-      if (old.length) add('high', topic, sum(old, i => i.left), `${old.length} invoice(s), ${euros(sum(old, i => i.left))} in all.`, old.slice(0, EVIDENCE), advice);
+      if (old.length) add(sum(old, i => i.left) >= 100 ? 'high' : 'low', topic, sum(old, i => i.left), `${old.length} invoice(s), ${euros(sum(old, i => i.left))} in all.`, old.slice(0, EVIDENCE), advice);
     }
   });
   await check('possible duplicate purchases', async () => {
@@ -192,12 +197,12 @@ export async function review(source, dossier, { date } = {}) {
     if (odd.length) add('low', 'Amounts far above the usual', sum(odd, x => x.debit), `${odd.length} line(s) more than 8 times the usual amount of their account.`, odd.sort((a, b) => b.debit - a.debit).slice(0, EVIDENCE), 'Typing error, yearly invoice, or an exceptional purchase to explain.');
   });
   await check('entries dated in the future', () => { const now = today(), l = allLines.filter(x => x.date > now); if (l.length) add('low', 'Entries dated in the future', sum(l, x => x.debit), `${l.length} line(s) after today.`, l.slice(0, 5).map(show), 'Booked ahead on purpose, or a wrong date.'); });
-  await check('VAT returns', async () => { const v = (await vatReturns(acd, dossier, { from: year.start, to })).returns.filter(r => !r.sent || !r.booked); if (v.length) add('high', 'VAT returns not sent or not booked', sum(v, r => r.toPay), `${v.length} return(s) are not marked as sent, or not booked.`, v.slice(0, 12), 'Check the filing receipt on impots.gouv.fr or with the filing portal.'); });
+  await check('VAT returns', async () => { const v = (await vatReturns(acd, dossier, { from: year.start, to })).returns.filter(r => (!r.sent || !r.booked) && today() > dueFor(r.month)); if (v.length) add('high', 'VAT returns not sent or not booked', sum(v, r => r.toPay), `${v.length} return(s) are not marked as sent, or not booked.`, v.slice(0, 12), 'Check the filing receipt on impots.gouv.fr or with the filing portal.'); });
 
   findings.sort((a, b) => RANK[a.severity] - RANK[b.severity] || Math.abs(b.amount) - Math.abs(a.amount));
   return {
-    period: { from: year.start, to }, summary: { high: findings.filter(f => f.severity === 'high').length, medium: findings.filter(f => f.severity === 'medium').length, low: findings.filter(f => f.severity === 'low').length }, findings, checksRun: checks,
-    howToRead: 'Findings are clues for an accountant to confirm, ranked by severity then amount. Present the most serious first, with account, amount and what to do. Do not call any of them an error or a fraud before the document was seen.',
+    period: { from: year.start, to }, summary: { high: findings.filter(f => f.severity === 'high').length, medium: findings.filter(f => f.severity === 'medium').length, low: findings.filter(f => f.severity === 'low').length, ...(missed.length ? { checksFailed: missed.length } : {}) }, ...(missed.length ? { notChecked: missed } : {}), findings, checksRun: checks,
+    howToRead: 'Findings are clues for an accountant to confirm, ranked by severity then amount. Present the most serious first, with account, amount and what to do. Do not call any of them an error or a fraud before the document was seen. If notChecked is there, name those checks as not done: they are not clean.',
   };
 }
 
@@ -212,14 +217,12 @@ export async function scan(source, { search, offset = 0, count = 10 }) {
     try {
       const acd = remember(source), code = source.singleFile ? undefined : f.code, years = await fiscalYears(acd, code), now = today(), year = defaultYear(years, now);
       const to = year.end < now ? year.end : now, b = await trialBalance(acd, code, { period: { from: year.start, to } }), s = statement(b), pastTo = yearBefore(to), past = years.find(y => pastTo >= y.start && pastTo <= y.end);
-      const before = past ? statement(await trialBalance(acd, code, { period: { from: past.start, to: pastTo } })) : null, position_ = await position(acd, code, years, to);
-      const journals = await acd.call('GET /v1/compta/journal', { dossier: code }) ?? [], cash = sum(inClass(position_, '512', '514', '517', '53'), x => x.balance);
-      // "MM/YYYY", the last month typed in each journal
-      const last = journals.map(j => /^(\d{2})\/(\d{4})$/.exec(j.PeriodeDerniereSaisie ?? '')).filter(Boolean).map(m => `${m[2]}-${m[1]}`).filter(m => m <= now.slice(0, 7)).sort().at(-1) ?? null;
+      const before = past && monthsOf(past.start, pastTo).length === monthsOf(year.start, to).length ? statement(await trialBalance(acd, code, { period: { from: past.start, to: pastTo } })) : null, position_ = await position(acd, code, years, to);
+      const last = await lastMonthBooked(acd, code), cash = sum(inClass(position_, '512', '514', '517', '53'), x => x.balance);
       const drop = before?.revenue > 0 ? round(((s.revenue - before.revenue) / before.revenue) * 100) : null, suspense = round(inClass(position_, '471', '472', '473', '474', '475').reduce((t, a) => t + Math.abs(a.balance), 0));
       const signals = [cash < 0 && 'negative cash', s.netResult < 0 && 'loss', drop !== null && drop <= -20 && 'revenue down 20% or more', suspense > 1000 && 'suspense accounts', inClass(position_, '455').some(a => a.balance > 1) && 'shareholder account overdrawn'].filter(Boolean);
       rows.push({ code: f.code, name: f.name, period: { from: year.start, to }, lastMonthBooked: last, revenue: s.revenue, revenueChangePercent: drop, netResult: s.netResult, cash, suspense, signals });
-    } catch (e) { if (!(e instanceof AcdError)) throw e; rows.push({ code: f.code, name: f.name, unread: e.message }); }
+    } catch (e) { rows.push({ code: f.code, name: f.name, unread: e instanceof AcdError ? e.message : 'Unexpected answer from ACD.' }); } // one odd file must not hide the others
     longest = Math.max(longest, Date.now() - began);
   }
   const next = offset + (rows.length || count);

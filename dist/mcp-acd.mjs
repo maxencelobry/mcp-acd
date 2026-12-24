@@ -64951,6 +64951,10 @@ function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promis
               uuid3 = null;
               continue;
             }
+            if (s.status >= 500) {
+              uuid3 = null;
+              throw new AcdError("The ACD server is not working properly. Try again in a moment.");
+            }
             if (s.status !== 200) throw new AcdError(`Client file "${dossier2}" was not found, or this access cannot see it.`);
             if (mayOpen && s.data?.Code && !mayOpen(s.data.Code)) {
               uuid3 = null;
@@ -65010,6 +65014,10 @@ var today = () => PARIS.format(/* @__PURE__ */ new Date());
 var text = (v, max = 200) => (["string", "number"].includes(typeof v) ? String(v) : "").slice(0, max).replace(new RegExp("\\p{Cf}", "gu"), "");
 var addDays = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
 var daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
+var rows = (x, ...amounts) => {
+  if (!Array.isArray(x) || amounts.length && x.some((l) => !amounts.some((f) => Number.isFinite(l?.[f])))) throw new AcdError("ACD sent something other than the entries asked for: nothing was read. This is not a zero.");
+  return x;
+};
 async function fiscalYears(acd, dossier2) {
   const list = await acd.call("GET /v1/compta/exercices", { dossier: dossier2 }) ?? [];
   const years = list.map((e) => ({ start: day(e.DateDebut), end: day(e.DateFin), current: Boolean(e.Courant) })).filter((e) => e.start && e.end).sort((a, b) => a.start.localeCompare(b.start));
@@ -65035,10 +65043,11 @@ var filter = ({ from, to }, accounts, opening = true) => ({ ...accounts, DateDeb
 var accountRange = (ledger2, prefix) => {
   if (!prefix) return ledger2 === "general" ? { CptDebut: "1", CptFin: `9${Z.slice(1)}` } : { CptDebut: "0", CptFin: Z };
   if (prefix.length > 13) throw new AcdError("An ACD account number has 13 characters at most.");
-  return { CptDebut: prefix, CptFin: prefix + Z.slice(prefix.length) };
+  const start = prefix.toUpperCase();
+  return { CptDebut: start, CptFin: start + Z.slice(start.length) };
 };
 async function trialBalance(acd, dossier2, { ledger: ledger2 = "general", prefix, period: period2, opening = true }) {
-  const list = await acd.call(`POST /v1/compta/balance/${LEDGERS[ledger2]}`, { dossier: dossier2, body: filter(period2, accountRange(ledger2, prefix), opening) }) ?? [];
+  const list = rows(await acd.call(`POST /v1/compta/balance/${LEDGERS[ledger2]}`, { dossier: dossier2, body: filter(period2, accountRange(ledger2, prefix), opening) }), "Deb", "Cre");
   return list.filter((x) => x.Code).map((l) => ({ account: text(l.Code, 40), name: text(l.Lib), debit: round(l.Deb), credit: round(l.Cre), balance: round(l.Deb - l.Cre) }));
 }
 var entryLine = (l) => ({
@@ -65071,22 +65080,24 @@ async function ledgerLines(acd, dossier2, { ledger: ledger2 = "general", prefix,
     accounts = { CptDebut: codes[0], CptFin: codes.at(-1) };
   }
   const lines = [];
-  const read = async (p, withOpening) => {
+  const read = async (p, withOpening, later) => {
     let list;
     try {
-      list = await acd.call(`POST /v2/compta/grandlivre/${LEDGERS[ledger2]}`, { dossier: dossier2, body: { ...filter(p, accounts, withOpening), RecupererEcheances: dueDates, RecupererEcritureId: ids } }) ?? [];
+      list = rows(await acd.call(`POST /v2/compta/grandlivre/${LEDGERS[ledger2]}`, { dossier: dossier2, body: { ...filter(p, accounts, withOpening), RecupererEcheances: dueDates, RecupererEcritureId: ids } }), "DebE", "DebOrg", "CreE", "CreOrg");
     } catch (e) {
       const months = e.tooLarge ? byMonth(p) : [];
       if (months.length < 2 || months.at(-1).to < p.to) throw e;
-      for (const [i, m] of months.entries()) await read(m, withOpening && !i);
+      for (const [i, m] of months.entries()) await read(m, withOpening && !i, later);
       return;
     }
+    if (list.some((l) => l.Cpt && !day(l.DteEcr))) throw new AcdError("Some entry lines came without a date: the total would be wrong.");
     for (const l of list) {
       const x = entryLine(l);
+      if (later && x.journal === "AN") continue;
       if (x.account && x.date && x.date <= p.to && (withOpening || x.date >= p.from)) lines.push(x);
     }
   };
-  for (const p of periods) await read(p, opening);
+  for (const [i, p] of periods.entries()) await read(p, opening, i > 0);
   return lines;
 }
 async function openingCarried(acd, dossier2, year) {
@@ -65096,7 +65107,7 @@ async function openingCarried(acd, dossier2, year) {
   try {
     without = await trialBalance(acd, dossier2, { period: period2, opening: false });
   } catch (e) {
-    if (/refuses this period/.test(e.message)) return true;
+    if (/refuses this period|Aucune valeur donn/.test(e.message)) return true;
     throw e;
   }
   return JSON.stringify(withThem) !== JSON.stringify(without);
@@ -65105,7 +65116,7 @@ async function chain(acd, dossier2, years, to) {
   let i = years.findIndex((e) => to >= e.start && to <= e.end);
   if (i < 0) throw new AcdError(`No fiscal year holds ${to}. ${range(years)}`);
   const parts = [{ from: years[i].start, to }];
-  while (i > 0 && parts.length < 3 && !await openingCarried(acd, dossier2, years[i])) {
+  while (i > 0 && parts.length < 6 && !await openingCarried(acd, dossier2, years[i])) {
     i--;
     parts.unshift({ from: years[i].start, to: years[i].end });
   }
@@ -65113,6 +65124,11 @@ async function chain(acd, dossier2, years, to) {
 }
 var inClass = (list, ...prefixes) => list.filter((x) => prefixes.some((p) => x.account.startsWith(p)));
 var CASH = ["512", "514", "517", "53"];
+async function lastMonthBooked(acd, dossier2) {
+  const journals = await acd.call("GET /v1/compta/journal", { dossier: dossier2 });
+  if (!Array.isArray(journals)) return null;
+  return journals.map((j) => /^(\d{2})\/(\d{4})$/.exec(j?.PeriodeDerniereSaisie ?? "")).filter(Boolean).map((m) => `${m[2]}-${m[1]}`).filter((m) => m <= today().slice(0, 7)).sort().at(-1) ?? null;
+}
 async function keyFigures(acd, dossier2, count = 3) {
   const years = await fiscalYears(acd, dossier2), now2 = today(), latest = defaultYear(years, now2), out = [];
   for (const y of years.filter((x) => x.start <= latest.start).slice(-count).reverse()) {
@@ -65123,13 +65139,19 @@ async function keyFigures(acd, dossier2, count = 3) {
     const income = round(-sum(inClass(b, "7"), (x) => x.balance)), expenses = sum(inClass(b, "6"), (x) => x.balance);
     out.push({ fiscalYear: `${y.start} to ${y.end}`, asOf: to, revenue: round(-sum(inClass(b, "70"), (x) => x.balance)), totalIncome: income, totalExpenses: expenses, netResult: round(income - expenses), bankAndCash: sum(cash, (x) => x.balance) });
   }
-  return { accounts: "revenue 70, income 7, expenses 6, bank and cash 512 514 517 53", years: out };
+  let last = null;
+  try {
+    last = await lastMonthBooked(acd, dossier2);
+  } catch (e) {
+    if (!(e instanceof AcdError)) throw e;
+  }
+  return { accounts: "revenue 70, income 7, expenses 6, bank and cash 512 514 517 53", lastMonthBooked: last, asOfMeans: "Everything booked up to that day. Bookkeeping may have stopped earlier: see lastMonthBooked, and say so.", years: out };
 }
 async function comparePeriods(acd, dossier2, { prefix = "6", before, after, top = 10, known }) {
   const years = await fiscalYears(acd, dossier2);
   const read = async (p) => (await ledgerLines(acd, dossier2, { prefix, periods: split(years, p.from, p.to), opening: false })).filter((l) => l.journal !== "AN");
   const lines = { before: await read(before), after: known ? known.filter((l) => l.account.startsWith(prefix) && l.journal !== "AN") : await read(after) };
-  const net = (l) => l.debit - l.credit, accounts = /* @__PURE__ */ new Map();
+  const way = prefix.startsWith("7") ? -1 : 1, net = (l) => way * (l.debit - l.credit), accounts = /* @__PURE__ */ new Map();
   for (const side of ["before", "after"]) for (const l of lines[side]) {
     const a2 = accounts.get(l.account) ?? { account: l.account, name: l.accountName, before: 0, after: 0 };
     a2[side] += net(l);
@@ -65139,7 +65161,10 @@ async function comparePeriods(acd, dossier2, { prefix = "6", before, after, top 
   const largest = (side, account2) => lines[side].filter((l) => l.account === account2).sort((x, y) => Math.abs(net(y)) - Math.abs(net(x))).slice(0, 3).map(({ date: date6, journal, piece, label, debit, credit }) => ({ date: date6, journal, piece, label, debit, credit }));
   const a = sum(lines.before, net), b = sum(lines.after, net);
   return {
-    sign: "Debit minus credit: an expense is positive, income is negative.",
+    accountsCompared: prefix,
+    before: split(years, before.from, before.to),
+    after: split(years, after.from, after.to),
+    sign: way < 0 ? "Credit minus debit: income is positive, so a negative change is a fall." : "Debit minus credit: an expense is positive, income is negative.",
     total: { before: a, after: b, change: round(b - a), percent: a ? round((b - a) / Math.abs(a) * 100) : null },
     accounts: changed.slice(0, top).map((x, i) => i < 5 ? { ...x, largestEntries: { before: largest("before", x.account), after: largest("after", x.account) } } : x),
     otherAccounts: Math.max(0, changed.length - top)
@@ -65166,8 +65191,9 @@ function openItems(lines, invoiceSide) {
 }
 async function openInvoices(acd, dossier2, { ledger: ledger2, asOf, top = 12, each = 5 }) {
   const years = await fiscalYears(acd, dossier2), now2 = today(), latest = defaultYear(years, now2);
-  const date6 = asOf ?? (latest.end < now2 ? latest.end : now2);
+  const date6 = asOf ?? (years.some((y) => now2 >= y.start && now2 <= y.end) || latest.end >= now2 ? now2 : latest.end);
   const lines = await ledgerLines(acd, dossier2, { ledger: ledger2, periods: await chain(acd, dossier2, years, date6), dueDates: true });
+  const collective = lines.length ? 0 : sum(await trialBalance(acd, dossier2, { prefix: ledger2 === "suppliers" ? "401" : "411", period: { from: years.find((y) => date6 >= y.start && date6 <= y.end).start, to: date6 } }), (x) => x.balance);
   const parties = openItems(lines, ledger2 === "suppliers" ? "credit" : "debit");
   const due = (f) => f.dueDate ?? addDays(f.date, 30), late2 = (f) => daysBetween(due(f), date6);
   const ageing = { notDue: 0, days1to30: 0, days31to60: 0, over60days: 0 };
@@ -65179,6 +65205,7 @@ async function openInvoices(acd, dossier2, { ledger: ledger2, asOf, top = 12, ea
   const owing = parties.filter((p) => p.open > 0).sort((x, y) => y.open - x.open);
   return {
     asOf: date6,
+    ...collective ? { warning: `The ${ledger2} ledger is empty, but the general account ${ledger2 === "suppliers" ? "401" : "411"} holds ${collective}: this file does not keep one account per third party. Do not say that nothing is owed; read that account with ledger.` } : {},
     totalOpen: sum(owing, (p) => p.open),
     totalAdvances: sum(parties, (p) => p.advance),
     ageing,
@@ -65206,6 +65233,7 @@ async function vatReturns(acd, dossier2, { from, to }) {
   const periods = split(await fiscalYears(acd, dossier2), from, to), returns = [];
   const answer = await acd.call("GET /v1/compta/declarations/tva", { dossier: dossier2, query: { dateDebut: periods[0].from, dateFin: periods.at(-1).to } });
   const list = [answer ?? []].flat();
+  if (list.some((d) => !d?.Annee || !d?.Mois)) throw new AcdError("ACD sent something other than VAT returns: nothing was read.");
   for (const d of list) returns.push({
     month: `${d.Annee}-${String(d.Mois).padStart(2, "0")}`,
     regime: d.Regime ?? "",
@@ -65221,7 +65249,7 @@ async function vatReturns(acd, dossier2, { from, to }) {
   return { periods, returns: returns.sort((a, b) => a.month.localeCompare(b.month)) };
 }
 async function clientFiles(acd, search = "", limit = 50) {
-  const plain = (s) => text(s, 800).normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").toLowerCase();
+  const plain = (s) => text(s, 800).normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").replace(/[’‘]/g, "'").toLowerCase();
   const card = (d) => ({ code: text(d.Code, 40), name: [text(d.Nom), text(d.Prenom)].filter(Boolean).join(" "), siret: text(d.SIRET, 40), city: text(d.Ville) });
   if (acd.singleFile) return { total: 1, files: [card(await acd.call("GET /v1/sessions/dossier"))], note: "An ACD API key opens a single client file." };
   const cards = (list) => list.filter((d) => d.Genre?.Client !== false).map(card);
@@ -65319,6 +65347,10 @@ var yearBefore = (d) => {
   const y = Number(d.slice(0, 4)) - 1, m = d.slice(0, 7);
   return d === monthEnd(m) ? monthEnd(`${y}${m.slice(4)}`) : `${y}${d.slice(4)}`;
 };
+var dueFor = (m) => {
+  const [y, n] = m.split("-").map(Number);
+  return new Date(Date.UTC(y, n, 24)).toISOString().slice(0, 10);
+};
 var isOpening = (l) => l.journal === "AN";
 async function frame(acd, dossier2, date6) {
   const years = await fiscalYears(acd, dossier2), now2 = today();
@@ -65329,7 +65361,7 @@ async function frame(acd, dossier2, date6) {
   const lines = (await ledgerLines(acd, dossier2, { periods: [{ from: year.start, to: year.end }], opening: false })).filter((l) => !isOpening(l));
   const active = lines.filter((l) => l.date <= end && /^(60|61|62|70)/.test(l.account)).map((l) => l.date.slice(0, 7)).sort().at(-1);
   const to = active && monthEnd(active) < end ? monthEnd(active) : end;
-  return { years, year, to, lines: lines.filter((l) => l.date <= to), allLines: lines };
+  return { years, year, to, end, active, lines: lines.filter((l) => l.date <= to), allLines: lines };
 }
 async function position(acd, dossier2, years, to, ledger2 = "general") {
   const total = /* @__PURE__ */ new Map();
@@ -65355,7 +65387,7 @@ function statement(balances) {
 }
 var change = (now2, before) => ({ now: now2, before, change: round(now2 - before), percent: before ? round((now2 - before) / Math.abs(before) * 100) : null });
 async function analyse(source, dossier2, { date: date6 } = {}) {
-  const acd = remember(source), { years, year, to, lines } = await frame(acd, dossier2, date6);
+  const acd = remember(source), { years, year, to, end, active, lines } = await frame(acd, dossier2, date6);
   const balances = await trialBalance(acd, dossier2, { period: { from: year.start, to } }), current = statement(balances);
   const pastTo = yearBefore(to), past = years.find((y) => pastTo >= y.start && pastTo <= y.end);
   const before = past ? statement(await trialBalance(acd, dossier2, { period: { from: past.start, to: pastTo } })) : null;
@@ -65368,15 +65400,17 @@ async function analyse(source, dossier2, { date: date6 } = {}) {
     const of = lines.filter((l) => l.date.startsWith(month)), revenue = round(-sum(of.filter((l) => l.account.startsWith("70")), (l) => l.debit - l.credit)), result = round(-sum(of.filter((l) => /^[67]/.test(l.account)), (l) => l.debit - l.credit));
     return { month, revenue, result };
   });
+  const bank = new Set(lines.filter((l) => /^5[13]/.test(l.account)).map((l) => l.journal)), sales = new Set(lines.filter((l) => l.account.startsWith("70") && !bank.has(l.journal)).map((l) => l.journal));
+  const billed = (l) => sales.size ? sales.has(l.journal) ? l.debit - l.credit : 0 : l.debit;
   const turnover = async (p) => {
     const by = /* @__PURE__ */ new Map();
-    for (const l of await ledgerLines(acd, dossier2, { ledger: "customers", periods: [p], opening: false })) if (!isOpening(l) && l.debit) by.set(l.account, { name: l.accountName, total: (by.get(l.account)?.total ?? 0) + l.debit });
-    const all = [...by.values()].sort((a, b) => b.total - a.total), total = all.reduce((t, c) => t + c.total, 0);
+    for (const l of await ledgerLines(acd, dossier2, { ledger: "customers", periods: [p], opening: false })) if (!isOpening(l) && billed(l)) by.set(l.account, { name: l.accountName, total: (by.get(l.account)?.total ?? 0) + billed(l) });
+    const all = [...by.values()].filter((c) => round(c.total) > 0).sort((a, b) => b.total - a.total), total = all.reduce((t, c) => t + c.total, 0);
     return { invoicedToNamedCustomers: round(total), top: all.slice(0, 5).map((c) => ({ name: c.name, billed: round(c.total), share: round(c.total / total * 100) })) };
   };
   const moves = comparable ? await comparePeriods(acd, dossier2, { prefix: "6", before: { from: past.start, to: pastTo }, after: { from: year.start, to }, top: 5, known: lines }) : null;
   const silent = current.revenue > 0 ? months.filter((m) => !m.revenue).map((m) => m.month) : [];
-  const notes = [to < year.end && `Books are kept up to ${to}; the year ends on ${year.end}.`, silent.length && `No revenue is booked in ${silent.join(", ")}: missing entries or a real stop? Say so before comparing with last year.`].filter(Boolean);
+  const notes = [!active ? "No sale nor purchase is booked in this period: this is an empty file or late bookkeeping, not a company without activity." : to < end ? `Books are kept up to ${to}; the year ends on ${year.end}.` : to < year.end && `Studied up to ${to}; the year ends on ${year.end}.`, silent.length && `No revenue is booked in ${silent.join(", ")}: missing entries or a real stop? Say so before comparing with last year.`].filter(Boolean);
   return {
     period: { from: year.start, to },
     ...notes.length ? { notes } : {},
@@ -65405,15 +65439,14 @@ var median = (l) => {
 };
 async function review(source, dossier2, { date: date6 } = {}) {
   const acd = remember(source), { years, year, to, lines, allLines } = await frame(acd, dossier2, date6);
-  const general = await position(acd, dossier2, years, to), findings = [], checks = [];
+  const general = await position(acd, dossier2, years, to), findings = [], checks = [], missed = [];
   const add = (severity, topic, amount, finding, evidence, toCheck) => findings.push({ severity, topic, amount: round(amount), finding, evidence, toCheck });
   const check2 = async (name, run) => {
     try {
       await run();
       checks.push(name);
     } catch (e) {
-      if (!(e instanceof AcdError)) throw e;
-      checks.push(`${name}: could not be read (${e.message})`);
+      missed.push(`${name}: ${e instanceof AcdError ? e.message : "unexpected answer from ACD"}`);
     }
   };
   const show = (l) => ({ date: l.date, journal: l.journal, piece: l.piece, account: l.account, label: l.label, debit: l.debit, credit: l.credit });
@@ -65464,7 +65497,7 @@ async function review(source, dossier2, { date: date6 } = {}) {
   await check2("old unpaid invoices", async () => {
     for (const [ledger2, topic, advice] of [["customers", "Customer invoices over 90 days late", "Chase, or move to doubtful debts (416) and consider a provision."], ["suppliers", "Supplier invoices over 90 days late", "Dispute, missing lettering, or a real debt. Late payment also carries penalties."]]) {
       const o = await openInvoices(acd, dossier2, { ledger: ledger2, asOf: to, top: 1e3, each: 1e3 }), old = o.parties.flatMap((p) => p.invoices.filter((i) => i.daysLate > 90).map((i) => ({ name: p.name, account: p.account, date: i.date, piece: i.piece, left: i.left, daysLate: i.daysLate }))).sort((a, b) => b.left - a.left);
-      if (old.length) add("high", topic, sum(old, (i) => i.left), `${old.length} invoice(s), ${euros(sum(old, (i) => i.left))} in all.`, old.slice(0, EVIDENCE), advice);
+      if (old.length) add(sum(old, (i) => i.left) >= 100 ? "high" : "low", topic, sum(old, (i) => i.left), `${old.length} invoice(s), ${euros(sum(old, (i) => i.left))} in all.`, old.slice(0, EVIDENCE), advice);
     }
   });
   await check2("possible duplicate purchases", async () => {
@@ -65508,42 +65541,41 @@ async function review(source, dossier2, { date: date6 } = {}) {
     if (l.length) add("low", "Entries dated in the future", sum(l, (x) => x.debit), `${l.length} line(s) after today.`, l.slice(0, 5).map(show), "Booked ahead on purpose, or a wrong date.");
   });
   await check2("VAT returns", async () => {
-    const v = (await vatReturns(acd, dossier2, { from: year.start, to })).returns.filter((r) => !r.sent || !r.booked);
+    const v = (await vatReturns(acd, dossier2, { from: year.start, to })).returns.filter((r) => (!r.sent || !r.booked) && today() > dueFor(r.month));
     if (v.length) add("high", "VAT returns not sent or not booked", sum(v, (r) => r.toPay), `${v.length} return(s) are not marked as sent, or not booked.`, v.slice(0, 12), "Check the filing receipt on impots.gouv.fr or with the filing portal.");
   });
   findings.sort((a, b) => RANK[a.severity] - RANK[b.severity] || Math.abs(b.amount) - Math.abs(a.amount));
   return {
     period: { from: year.start, to },
-    summary: { high: findings.filter((f) => f.severity === "high").length, medium: findings.filter((f) => f.severity === "medium").length, low: findings.filter((f) => f.severity === "low").length },
+    summary: { high: findings.filter((f) => f.severity === "high").length, medium: findings.filter((f) => f.severity === "medium").length, low: findings.filter((f) => f.severity === "low").length, ...missed.length ? { checksFailed: missed.length } : {} },
+    ...missed.length ? { notChecked: missed } : {},
     findings,
     checksRun: checks,
-    howToRead: "Findings are clues for an accountant to confirm, ranked by severity then amount. Present the most serious first, with account, amount and what to do. Do not call any of them an error or a fraud before the document was seen."
+    howToRead: "Findings are clues for an accountant to confirm, ranked by severity then amount. Present the most serious first, with account, amount and what to do. Do not call any of them an error or a fraud before the document was seen. If notChecked is there, name those checks as not done: they are not clean."
   };
 }
 async function scan(source, { search, offset = 0, count = 10 }) {
-  const all = await clientFiles(source, search, 1e5), rows = [];
+  const all = await clientFiles(source, search, 1e5), rows2 = [];
   let longest = 0;
   for (const f of all.files.slice(offset, offset + count)) {
-    if (rows.length && source.timeLeft?.() < 2 * longest + 5e3) break;
+    if (rows2.length && source.timeLeft?.() < 2 * longest + 5e3) break;
     const began = Date.now();
     try {
       const acd = remember(source), code = source.singleFile ? void 0 : f.code, years = await fiscalYears(acd, code), now2 = today(), year = defaultYear(years, now2);
       const to = year.end < now2 ? year.end : now2, b = await trialBalance(acd, code, { period: { from: year.start, to } }), s = statement(b), pastTo = yearBefore(to), past = years.find((y) => pastTo >= y.start && pastTo <= y.end);
-      const before = past ? statement(await trialBalance(acd, code, { period: { from: past.start, to: pastTo } })) : null, position_ = await position(acd, code, years, to);
-      const journals = await acd.call("GET /v1/compta/journal", { dossier: code }) ?? [], cash = sum(inClass(position_, "512", "514", "517", "53"), (x) => x.balance);
-      const last = journals.map((j) => /^(\d{2})\/(\d{4})$/.exec(j.PeriodeDerniereSaisie ?? "")).filter(Boolean).map((m) => `${m[2]}-${m[1]}`).filter((m) => m <= now2.slice(0, 7)).sort().at(-1) ?? null;
+      const before = past && monthsOf(past.start, pastTo).length === monthsOf(year.start, to).length ? statement(await trialBalance(acd, code, { period: { from: past.start, to: pastTo } })) : null, position_ = await position(acd, code, years, to);
+      const last = await lastMonthBooked(acd, code), cash = sum(inClass(position_, "512", "514", "517", "53"), (x) => x.balance);
       const drop = before?.revenue > 0 ? round((s.revenue - before.revenue) / before.revenue * 100) : null, suspense = round(inClass(position_, "471", "472", "473", "474", "475").reduce((t, a) => t + Math.abs(a.balance), 0));
       const signals = [cash < 0 && "negative cash", s.netResult < 0 && "loss", drop !== null && drop <= -20 && "revenue down 20% or more", suspense > 1e3 && "suspense accounts", inClass(position_, "455").some((a) => a.balance > 1) && "shareholder account overdrawn"].filter(Boolean);
-      rows.push({ code: f.code, name: f.name, period: { from: year.start, to }, lastMonthBooked: last, revenue: s.revenue, revenueChangePercent: drop, netResult: s.netResult, cash, suspense, signals });
+      rows2.push({ code: f.code, name: f.name, period: { from: year.start, to }, lastMonthBooked: last, revenue: s.revenue, revenueChangePercent: drop, netResult: s.netResult, cash, suspense, signals });
     } catch (e) {
-      if (!(e instanceof AcdError)) throw e;
-      rows.push({ code: f.code, name: f.name, unread: e.message });
+      rows2.push({ code: f.code, name: f.name, unread: e instanceof AcdError ? e.message : "Unexpected answer from ACD." });
     }
     longest = Math.max(longest, Date.now() - began);
   }
-  const next = offset + (rows.length || count);
-  rows.sort((a, b) => (b.signals?.length ?? -1) - (a.signals?.length ?? -1));
-  return { files: all.total, scanned: `${Math.min(offset + 1, all.total)} to ${Math.min(next, all.total)}`, ...next < all.total ? { nextOffset: next } : {}, rows, howToRead: "Most signals first. When lastMonthBooked is old, a drop in revenue may only mean late bookkeeping. Continue with nextOffset until it disappears before ranking the whole portfolio." };
+  const next = offset + (rows2.length || count);
+  rows2.sort((a, b) => (b.signals?.length ?? -1) - (a.signals?.length ?? -1));
+  return { files: all.total, scanned: `${Math.min(offset + 1, all.total)} to ${Math.min(next, all.total)}`, ...next < all.total ? { nextOffset: next } : {}, rows: rows2, howToRead: "Most signals first. When lastMonthBooked is old, a drop in revenue may only mean late bookkeeping. Continue with nextOffset until it disappears before ranking the whole portfolio." };
 }
 
 // server/files.js
@@ -70256,12 +70288,12 @@ function ticks(low, high) {
   const from = Math.floor(Math.min(low, 0) / step + 1e-9), to = Math.ceil(Math.max(high, 0) / step - 1e-9);
   return Array.from({ length: Math.max(to, from + 1) - from + 1 }, (_, i) => (from + i) * step);
 }
-function columns(rows, key, title) {
-  const values = rows.map((r) => r[key]), axis = ticks(Math.min(...values), Math.max(...values)), low = axis[0], high = axis.at(-1), n = rows.length;
-  const top = 22, plot = 148, floor = top + plot + (Math.min(...values) < 0 ? 16 : 0), years = new Set(rows.map((r) => r.month.slice(0, 4))).size > 1, H = floor + (years ? 38 : 22);
+function columns(rows2, key, title) {
+  const values = rows2.map((r) => r[key]), axis = ticks(Math.min(...values), Math.max(...values)), low = axis[0], high = axis.at(-1), n = rows2.length;
+  const top = 22, plot = 148, floor = top + plot + (Math.min(...values) < 0 ? 16 : 0), years = new Set(rows2.map((r) => r.month.slice(0, 4))).size > 1, H = floor + (years ? 38 : 22);
   const y = (v) => Math.round((top + plot * (1 - (v - low) / (high - low))) * 10) / 10, at = (v) => `${Math.round(v * 1e3) / 1e3}%`, band = 100 / n, w = Math.min(band * 0.46, 3.5), show = scale(Math.max(...axis.map(Math.abs)));
   const best = Math.max(...values) > 0 ? values.indexOf(Math.max(...values)) : -1, worst = Math.min(...values) < 0 ? values.indexOf(Math.min(...values)) : -1;
-  const bars = rows.map((r, i) => {
+  const bars = rows2.map((r, i) => {
     const v = r[key], a = y(0), b = y(v), h = Math.round(Math.abs(a - b) * 10) / 10, middle = at(band * (i + 0.5)), when = monthYear(r.month);
     const bar = h < 0.3 ? "" : `<svg x="${at(band * (i + 0.5) - w / 2)}" y="${Math.min(a, b)}" width="${at(w)}" height="${h}"><rect y="${v > 0 ? 0 : -8}" width="100%" height="${h + 8}" rx="${Math.min(3, h)}" class="${v > 0 ? "up" : "down"}"/></svg>`;
     const [side, x] = n > 6 && i === 0 ? [" first", band / 2 - w / 2] : n > 6 && i === n - 1 ? [" last", 100 - band / 2 + w / 2] : ["", band * (i + 0.5)];
@@ -70603,10 +70635,13 @@ function createServer2(acd) {
   tool("fiscal_years", "Fiscal years", 'Fiscal years of a client file. "current" is the one ACD works on.', { dossier }, (x) => fiscalYears(acd, x.dossier));
   tool("key_figures", "Key figures", "Revenue, income, expenses, net result, bank and cash over the last fiscal years.", { dossier, years: external_exports.number().int().min(1).max(6).optional().describe("3 by default") }, (x) => keyFigures(acd, x.dossier, x.years));
   tool("trial_balance", "Trial balance", 'Trial balance (balance). Without dates: the current fiscal year. Filter by account prefix ("6", "512") whenever you can.', { dossier, ledger: ledger.optional(), accounts: account.optional().describe("Start of the account number"), from: date5.optional(), to: date5.optional() }, async (x) => {
-    const periods = split(await fiscalYears(acd, x.dossier), x.from, x.to);
+    const years = await fiscalYears(acd, x.dossier), periods = split(years, x.from, x.to);
     if (periods.length > 1) throw new AcdError("A trial balance covers one fiscal year: ask once per year.");
     const list = await trialBalance(acd, x.dossier, { ledger: x.ledger, prefix: x.accounts, period: periods[0] });
-    return { period: periods[0], balance: "debit minus credit, opening balances included", count: list.length, total: round(list.reduce((t, l) => t + l.balance, 0)), ...table(list.slice(0, 300), ["account", "name", "debit", "credit", "balance"]), ...list.length > 300 ? { note: 'First 300 accounts: narrow "accounts".' } : {} };
+    const [p] = periods, total = round(list.reduce((t, l) => t + l.balance, 0)), start = years.find((y) => p.from >= y.start && p.from <= y.end).start, ofResult = /^[67]/.test(x.accounts ?? "");
+    const balance = ofResult ? "debit minus credit" : p.from > start ? `debit minus credit, for this period only: not the balance on ${p.to}. For that, ask from ${start}` : (await chain(acd, x.dossier, years, p.to)).length > 1 ? "debit minus credit, movements of the year only: the opening balances were not carried over yet, so this is not the balance on that date. key_figures and analyse_client add the years before" : "debit minus credit, opening balances included";
+    const open2 = !x.accounts && (x.ledger ?? "general") === "general" && Math.abs(total) > 0.01;
+    return { period: p, balance, ...open2 ? { totalMeans: "ACD keeps customers and suppliers (40, 41) in their own ledgers: this total is what they hold the other way, not an error in the books." } : {}, count: list.length, total, ...table(list.slice(0, 300), ["account", "name", "debit", "credit", "balance"]), ...list.length > 300 ? { note: 'First 300 accounts: narrow "accounts".' } : {} };
   });
   tool("ledger", "Ledger", "Entry lines (grand livre) of an account or a group of accounts, latest first. include_ids gives the line ids that letter_lines needs.", {
     dossier,
@@ -70619,10 +70654,10 @@ function createServer2(acd) {
     include_ids: external_exports.boolean().optional(),
     limit: external_exports.number().int().min(1).max(300).optional().describe("100 by default")
   }, async (x) => {
-    const periods = split(await fiscalYears(acd, x.dossier), x.from, x.to), text3 = x.contains?.toLowerCase(), limit = x.limit ?? 100;
-    const list = (await ledgerLines(acd, x.dossier, { ledger: x.ledger, prefix: x.account, periods, ids: x.include_ids })).filter((l) => (!text3 || `${l.label} ${l.piece}`.toLowerCase().includes(text3)) && !(x.unlettered_only && l.lettering)).sort((p, q) => q.date.localeCompare(p.date));
+    const periods = split(await fiscalYears(acd, x.dossier), x.from, x.to), fold = (s) => s.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").replace(/[’‘]/g, "'").toLowerCase(), text3 = x.contains && fold(x.contains), limit = x.limit ?? 100;
+    const list = (await ledgerLines(acd, x.dossier, { ledger: x.ledger, prefix: x.account, periods, ids: x.include_ids })).filter((l) => (!text3 || fold(`${l.label} ${l.piece}`).includes(text3)) && !(x.unlettered_only && l.lettering)).sort((p, q) => q.date.localeCompare(p.date));
     const total = (f) => round(list.reduce((t, l) => t + l[f], 0));
-    return { periods, count: list.length, totalDebit: total("debit"), totalCredit: total("credit"), ...table(list.slice(0, limit), [...x.include_ids ? ["lineId"] : [], "date", "account", "journal", "piece", "label", "debit", "credit", "lettering"]), ...list.length > limit ? { note: `${limit} lines shown out of ${list.length}. Totals cover them all.` } : {} };
+    return { periods, count: list.length, totalDebit: total("debit"), totalCredit: total("credit"), ...table(list.slice(0, limit), [...x.include_ids ? ["lineId"] : [], "date", "account", "journal", "piece", "label", "debit", "credit", "lettering"]), ...!list.length ? { note: 'No line found, which is no proof there is none. Customers and suppliers have their own ledger ("ledger": customers or suppliers), and their account is a code: find it with trial_balance on that ledger.' } : {}, ...list.length > limit ? { note: `${limit} lines shown out of ${list.length}. Totals cover them all.` } : {} };
   });
   tool("compare_periods", "Explain a change", 'Compares two periods account by account and shows the entries that weigh the most. For "why did expenses go up?". Take two periods of the same length.', { dossier, accounts: account.optional().describe('Account prefix: "6" (expenses) by default, "70" for sales'), before: period, after: period }, (x) => comparePeriods(acd, x.dossier, { prefix: x.accounts, before: x.before, after: x.after }));
   tool("open_invoices", "Unpaid invoices", "What customers owe, or what is owed to suppliers, with ageing. Based on lettering.", { dossier, ledger: external_exports.enum(["customers", "suppliers"]), as_of: date5.optional() }, (x) => openInvoices(acd, x.dossier, { ledger: x.ledger, asOf: x.as_of }));
@@ -70650,6 +70685,7 @@ function createServer2(acd) {
     const periods = split(await fiscalYears(acd, x.dossier), x.from, x.to);
     if (periods.length > 1) throw new AcdError("A FEC covers one fiscal year: ask once per year.");
     const [p] = periods, { bytes } = await acd.call("POST /v1/compta/fec", { dossier: x.dossier, body: { DateDebut: `${p.from}T00:00:00`, DateFin: `${p.to}T00:00:00` }, raw: true });
+    if (!bytes?.length || bytes[0] === 123) throw new AcdError("ACD did not send a FEC for this period: nothing was saved.");
     return { ...await keep(`FEC ${x.dossier ?? ""} ${p.from} ${p.to}.txt`.replace(/ +/g, " "), bytes), period: p, bytes: bytes.length, note: "As ACD made it (ISO-8859-15, tabs). It is not the official file name, and it has not been checked against the tax rules." };
   });
   tool("download_file", "Download a document", "Saves a document of ACD in the exchange folder: document store (ged), inbox tray (tray) or DSN payroll file (dsn). Find its id with search_operations.", { dossier, source: external_exports.enum(["ged", "tray", "dsn"]), id: external_exports.number().int(), save_as: external_exports.string().max(120) }, async (x) => {

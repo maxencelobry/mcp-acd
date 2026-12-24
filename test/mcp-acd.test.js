@@ -204,7 +204,7 @@ test('a write names one dossier only', async () => {
 
 /** A small company: balances and ledgers are both worked out from the same lines, as ACD does. */
 const book = (Cpt, DteEcr, DebE, CreE, more = {}) => ({ Cpt, LibCpt: Cpt, Jnl: 'OD', DteEcr, Piece: '', LibEcr: '', DebE, CreE, LetN: '', ...more });
-async function company(lines) {
+async function company(lines, over = {}) {
   const known = { generaux: l => /^\d/.test(l.Cpt), clients: l => /^C/.test(l.Cpt), fournisseurs: l => /^F/.test(l.Cpt) }, answers = {};
   const inRange = body => l => l.DteEcr >= body.DateDebut.slice(0, 10) && l.DteEcr <= body.DateFin.slice(0, 10) && l.Cpt >= body.CptDebut && l.Cpt <= body.CptFin && (body.RecupererANouveau || l.Jnl !== 'AN');
   for (const [name, mine] of Object.entries(known)) {
@@ -215,7 +215,7 @@ async function company(lines) {
   answers['/v1/compta/declarations/tva'] = () => reply(200, []);
   answers['/v1/sessions/dossier'] = () => reply(200, { Code: 'A', Nom: 'Société <b>' });
   answers['/v1/compta/exercices'] = () => reply(200, [{ DateDebut: '2024-01-01', DateFin: '2024-12-31' }, { DateDebut: '2025-01-01', DateFin: '2025-12-31', Courant: 1 }]);
-  return start({ answers, env: { ACD_FOLDER: await mkdtemp(join(tmpdir(), 'mcp-acd-')) } });
+  return start({ answers: { ...answers, ...over }, env: { ACD_FOLDER: await mkdtemp(join(tmpdir(), 'mcp-acd-')) } });
 }
 const months = [...Array(12).keys()].map(m => String(m + 1).padStart(2, '0'));
 
@@ -337,4 +337,84 @@ test('the installed version closes what its settings say, for writing too', asyn
   assert.deepEqual(sent, ['D1']);
   assert.throws(() => rulesFromSettings({ ACD_CLOSED: 'paie' }), /payroll/);
   assert.equal(rulesFromSettings({}).payroll && !rulesFromSettings({ ACD_BLOCKED: '${user_config.blocked}' }).blocked.size, true);
+});
+
+test('half an answer is an error, never a zero', async () => {
+  const sales = [book('70600000', '2025-03-10', 0, 100)];
+  for (const odd of [{ Message: 'Service en maintenance' }, null, 'KO', [{ Cpt: '70600000', Code: '70600000', DteEcr: '2025-03-10' }]]) {
+    const s = await company(sales, { '/v1/compta/balance/generaux': () => reply(200, odd), '/v2/compta/grandlivre/generaux': () => reply(200, odd) });
+    for (const [name, args] of [['key_figures', {}], ['trial_balance', {}], ['ledger', { account: '7' }], ['analyse_client', {}], ['review_file', {}]]) assert.ok((await s.call(name, args)).error, `${name} on ${JSON.stringify(odd)}`);
+  }
+  const undated = await company(sales, { '/v2/compta/grandlivre/generaux': () => reply(200, [{ ...sales[0], DteEcr: null }]) });
+  assert.match((await undated.call('ledger', { account: '7' })).text, /without a date/);
+  const vat = await company(sales, { '/v1/compta/declarations/tva': () => reply(200, { Message: 'KO' }) });
+  assert.ok((await vat.call('vat_returns')).error);
+  // An empty period is a real answer: ACD sends an empty list, or 204.
+  const none = await company([], { '/v2/compta/grandlivre/generaux': () => reply(204) });
+  assert.equal((await none.call('ledger', { account: '7' })).data.count, 0);
+});
+
+test('opening balances: once over two years, and the trial balance says what it holds', async () => {
+  const s = await company([book('51200000', '2024-06-01', 300, 0), book('51200000', '2025-01-01', 300, 0, { Jnl: 'AN' }), book('51200000', '2025-05-01', 50, 0)]);
+  assert.equal((await s.call('ledger', { account: '512', from: '2024-01-01', to: '2025-12-31' })).data.totalDebit, 350);
+  assert.equal((await s.call('ledger', { account: '512', from: '2025-01-01', to: '2025-12-31' })).data.totalDebit, 350);
+  assert.match((await s.call('trial_balance')).data.balance, /opening balances included/);
+  assert.match((await s.call('trial_balance', { from: '2025-04-01', to: '2025-06-30' })).data.balance, /not the balance on 2025-06-30/);
+  const open = await company([book('51200000', '2024-06-01', 300, 0), book('51200000', '2025-05-01', 50, 0)]);
+  assert.match((await open.call('trial_balance')).data.balance, /not carried over yet/);
+  assert.equal((await open.call('key_figures')).data.years[0].bankAndCash, 350);
+});
+
+test('a fall in sales reads as a fall, and both periods are quoted', async () => {
+  const s = await company([book('70600000', '2024-03-10', 0, 1000), book('70600000', '2025-03-10', 0, 700), book('60700000', '2024-03-10', 100, 0), book('60700000', '2025-03-10', 150, 0)]);
+  const ask = async accounts => (await s.call('compare_periods', { accounts, before: { from: '2024-01-01', to: '2024-12-31' }, after: { from: '2025-01-01', to: '2025-12-31' } })).data;
+  const sales = await ask('70'), costs = await ask('6');
+  assert.deepEqual([sales.total, sales.accounts[0].change], [{ before: 1000, after: 700, change: -300, percent: -30 }, -300]);
+  assert.deepEqual(costs.total, { before: 100, after: 150, change: 50, percent: 50 });
+  assert.deepEqual([sales.before[0].from, sales.after[0].to], ['2024-01-01', '2025-12-31']);
+});
+
+test('what was paid after a year still open is paid, and an empty third-party ledger is not "nothing owed"', async () => {
+  const now = new Date().toISOString().slice(0, 10), y = Number(now.slice(0, 4)), exercices = () => reply(200, [{ DateDebut: `${y - 1}-01-01`, DateFin: `${y - 1}-12-31`, Courant: 1 }, { DateDebut: `${y}-01-01`, DateFin: `${y}-12-31` }]);
+  const paid = await company([book('CDURAND', `${y - 1}-12-01`, 120, 0), book('CDURAND', `${y}-01-01`, 0, 120)], { '/v1/compta/exercices': exercices });
+  const o = (await paid.call('open_invoices', { ledger: 'customers' })).data;
+  assert.deepEqual([o.asOf, o.totalOpen], [now, 0]);
+  const single = await company([book('41100000', '2025-03-01', 900, 0)]);
+  assert.match((await single.call('open_invoices', { ledger: 'customers' })).data.warning, /411 holds 900/);
+  assert.equal((await (await company([book('41100000', '2025-03-01', 900, 0), book('CDURAND', '2025-03-01', 900, 0)])).call('open_invoices', { ledger: 'customers' })).data.warning, undefined);
+});
+
+test('billed: credit notes come off, a cheque sent back is no sale', async () => {
+  const ve = { Jnl: 'VE' }, bq = { Jnl: 'BQ' };
+  const s = await company([book('70600000', '2025-03-10', 0, 1000, ve), book('CDURAND', '2025-03-10', 1200, 0, ve), book('70600000', '2025-04-10', 200, 0, ve), book('CDURAND', '2025-04-10', 0, 240, ve),
+    book('51200000', '2025-05-02', 960, 0, bq), book('CDURAND', '2025-05-02', 0, 960, bq), book('51200000', '2025-05-20', 0, 960, bq), book('CDURAND', '2025-05-20', 960, 0, bq)]);
+  assert.deepEqual((await s.call('analyse_client')).data.customers, { invoicedToNamedCustomers: 960, top: [{ name: 'CDURAND', billed: 960, share: 100 }] });
+});
+
+test('a search forgives accents, apostrophes and small letters, and says when it found nothing', async () => {
+  const s = await company([book('FDUPONT', '2025-03-10', 0, 10, { LibEcr: 'Réparation de l’étuve' }), book('60700000', '2025-03-10', 10, 0)]);
+  assert.equal((await s.call('ledger', { ledger: 'suppliers', account: 'fdupont', contains: "REPARATION DE L'ETUVE" })).data.count, 1);
+  assert.match((await s.call('ledger', { account: '401' })).data.note, /own ledger/);
+});
+
+test('an unread check is named, and one odd client file does not hide the others', async () => {
+  const lines = months.map(m => book('70600000', `2025-${m}-10`, 0, 1000));
+  const r = (await (await company(lines, { '/v1/compta/declarations/tva': () => reply(200, { Message: 'KO' }) })).call('review_file')).data;
+  assert.ok(r.summary.checksFailed === 1 && /^VAT returns/.test(r.notChecked[0]) && !r.checksRun.includes('VAT returns'));
+  const users = { call: async (op, { dossier } = {}) => {
+    if (op === 'GET /v2/dossiers') return { Resultats: [{ Code: 'A', Nom: 'A' }, { Code: 'B', Nom: 'B' }], Pagination: { Total: 2 } };
+    if (/exercices/.test(op)) return dossier === 'A' ? 'KO' : [{ DateDebut: '2025-01-01', DateFin: '2025-12-31', Courant: 1 }];
+    return [];
+  } };
+  const { rows } = await scan(users, {});
+  assert.equal(rows.length, 2);
+  assert.ok(rows.find(x => x.code === 'A').unread && !rows.find(x => x.code === 'B').unread);
+});
+
+test('ACD out of order is not a client file that does not exist, and an empty export is not saved', async () => {
+  const s = await start({ env: { ACD_API_KEY: '', ACD_USER: 'u', ACD_PASSWORD: 'p' }, answers: { '/v1/authentification': () => reply(200, { UUID: 'S' }), '/v1/sessions/dossier': () => reply(500, {}) } });
+  const r = await s.call('fiscal_years', { dossier: 'A' });
+  assert.ok(r.error && !/not found/.test(r.text), r.text);
+  const fec = await company([], { '/v1/compta/fec': () => reply(200, { Message: 'KO' }) });
+  assert.match((await fec.call('export_fec')).text, /nothing was saved/);
 });

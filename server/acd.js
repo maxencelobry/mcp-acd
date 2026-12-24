@@ -165,6 +165,7 @@ export function createClient(config, { fetch: send = fetch, sleep = ms => new Pr
               continue;
             }
             if (s.status === 401 && attempt === 0) { uuid = null; continue; } // the session expired
+            if (s.status >= 500) { uuid = null; throw new AcdError('The ACD server is not working properly. Try again in a moment.'); }
             if (s.status !== 200) throw new AcdError(`Client file "${dossier}" was not found, or this access cannot see it.`);
             // ACD says which file it opened: the last word on a file the firm closed (rules.js).
             if (mayOpen && s.data?.Code && !mayOpen(s.data.Code)) { uuid = null; throw new AcdError('The firm has closed this client file to assistants.'); }
