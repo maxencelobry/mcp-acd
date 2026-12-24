@@ -70057,7 +70057,8 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
   });
   const describe3 = (path, data) => app.get(path, (_req, res) => res.set({ "access-control-allow-origin": "*", "access-control-allow-headers": "*", "cache-control": "public, max-age=300" }).json(data));
   app.options("/.well-known/{*any}", (_req, res) => res.set({ "access-control-allow-origin": "*", "access-control-allow-headers": "*" }).sendStatus(204));
-  describe3(["/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"], { resource: `${publicUrl}/mcp`, authorization_servers: [publicUrl], scopes_supported: ["offline_access"], bearer_methods_supported: ["header"], resource_name: "ACD (mcp-acd)" });
+  const doors = ["/mcp", "/", ...door.demo ? ["/demo"] : []], described = (path) => `/.well-known/oauth-protected-resource${path === "/" ? "/home" : path}`;
+  for (const path of doors) describe3(path === "/mcp" ? [described(path), "/.well-known/oauth-protected-resource"] : described(path), { resource: `${publicUrl}${path}`, authorization_servers: [publicUrl], scopes_supported: ["offline_access"], bearer_methods_supported: ["header"], resource_name: "ACD (mcp-acd)" });
   describe3("/.well-known/oauth-authorization-server", { issuer: publicUrl, authorization_endpoint: `${publicUrl}/authorize`, token_endpoint: `${publicUrl}/token`, registration_endpoint: `${publicUrl}/register`, response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["client_secret_post", "client_secret_basic", "none"], scopes_supported: ["offline_access"], authorization_response_iss_parameter_supported: true });
   const limit = (max, minutes) => ({ rateLimit: { max, windowMs: minutes * 6e4, validate: false } });
   app.use("/authorize", (_req, res, next) => {
@@ -70101,7 +70102,7 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
       req.grant = grant;
       return next();
     }
-    res.status(401).set("www-authenticate", `Bearer ${token ? 'error="invalid_token", ' : ""}resource_metadata="${publicUrl}/.well-known/oauth-protected-resource/mcp"`).json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Sign in first" } });
+    res.status(401).set("www-authenticate", `Bearer ${token ? 'error="invalid_token", ' : ""}resource_metadata="${publicUrl}${described(doors.find((d) => d === req.path.replace(/(.)\/+$/, "$1").toLowerCase()) ?? "/mcp")}"`).json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Sign in first" } });
   };
   const whenGone = (req, res, run) => {
     const { socket } = req;
@@ -70139,7 +70140,7 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
     }
   });
   let running = 0;
-  app.post("/mcp", signedIn, import_express4.default.json({ limit: door.hosted ? "200kb" : "2mb" }), async (req, res) => {
+  app.post(doors, signedIn, import_express4.default.json({ limit: door.hosted ? "200kb" : "2mb" }), async (req, res) => {
     if (door.hosted && Array.isArray(req.body)) return res.status(400).json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Send one message at a time." } });
     if (gone(req, res)) return;
     const slow = door.slowDown(req.grant), task = !slow && await door.task?.(req.grant, () => gone(req, res)), busy = door.task ? !slow && !task : running >= 60;
@@ -70166,7 +70167,10 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
   });
-  app.all("/mcp", signedIn, (_req, res) => res.status(405).set("allow", "POST").json({ jsonrpc: "2.0", id: null, error: { code: -32e3, message: "Use POST" } }));
+  const usePost = (_req, res) => res.status(405).set("allow", "POST").json({ jsonrpc: "2.0", id: null, error: { code: -32e3, message: "Use POST" } });
+  app.all("/mcp", signedIn, usePost);
+  app.get(doors.slice(1), (req, res, next) => /text\/event-stream/.test(req.headers.accept ?? "") ? usePost(req, res) : next());
+  app.delete(doors.slice(1), usePost);
   app.get("/", (_req, res) => html(res, 200, door.hosted ? hostedPages.home(publicUrl, door.demo) : page2("mcp-acd", `<h1>mcp-acd is running</h1><p>Add this address to your assistant:</p><p><b>${esc3(publicUrl)}/mcp</b></p>`)));
   if (door.hosted) for (const [path, make] of [["/confidentialite", hostedPages.privacy], ["/guide", hostedPages.guide], ...door.demo ? [["/demo", hostedPages.demo]] : []]) app.get(path, (_req, res) => html(res, 200, make(publicUrl)));
   app.use((_req, res) => res.status(404).json({ error: "not_found" }));

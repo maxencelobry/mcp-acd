@@ -316,6 +316,32 @@ test('the demo needs no code, opens the demo only, and exists only where it is s
   assert.equal((await fetch(`${url}/guide`)).status, 200);
 });
 
+// Seen on 24 December 2026: the address of the demo page was given to Claude, which signed in and then got nothing but 404.
+test('the address of the home page or of the demo page connects like the real one', async () => {
+  let app;
+  const node = createNode((q, r) => app(q, r));
+  await new Promise(done => node.listen(0, '127.0.0.1', done));
+  const home = `http://127.0.0.1:${node.address().port}`, config = readHostedConfig({ ACD_SECRET: SECRET, ACD_PUBLIC_URL: home, ACD_FIRMS: file, ACD_DEMO_URL: 'https://a.test/cnx' });
+  app = createHttpApp(config, { access: hostedAccess(config, { send, log: () => {} }), createServer });
+  try {
+    const token = (await tokensFor(A)).access_token; // same secret, same firms: the access holds on both servers
+    for (const path of ['/mcp', '/', '', '/demo', '/demo/']) {
+      const refused = await fetch(home + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      assert.equal(refused.status, 401, path);
+      const about = await (await fetch(/resource_metadata="([^"]+)"/.exec(refused.headers.get('www-authenticate'))[1])).json();
+      assert.ok(new URL(home + path).href.startsWith(about.resource), `${path} is described as ${about.resource}`);
+      const c = new Client({ name: 't', version: '1' });
+      await c.connect(new StreamableHTTPClientTransport(new URL(home + path), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
+      assert.ok((await c.listTools()).tools.length > 5, path);
+      assert.match(await ask(c, 'list_client_files'), /DOSSIER A/);
+      await c.close();
+      assert.equal((await fetch(home + path, { headers: { accept: 'text/event-stream', authorization: `Bearer ${token}` } })).status, 405, path);
+    }
+    for (const path of ['/', '/demo']) assert.match(await (await fetch(home + path, { headers: { accept: 'text/html,*/*' } })).text(), /<h1/);
+    assert.equal((await fetch(`${home}/guide`, { method: 'POST' })).status, 404);
+  } finally { node.closeAllConnections(); node.close(); }
+});
+
 test('a full firm waits a moment for a place instead of being refused', async () => {
   const s = await crowded(async () => { await new Promise(r => setTimeout(r, 30)); return answer([]); }, { queue: 10_000 });
   const all = await Promise.all(Array.from({ length: 30 }, (_, i) => s.post(s.token('a', { key: `k${i % 10}` }), s.tool('fiscal_years', {}, i))));
