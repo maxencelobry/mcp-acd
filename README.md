@@ -41,10 +41,6 @@ The access code belongs to your firm and only opens the service: it gives no acc
 
 It is read only, hosted in France, and keeps neither your ACD access nor your accounting data on disk. [How your data is handled](https://acd.maxencelobry.tech/confidentialite) (in French). It is a paid service: the code in this repository stays free to run yourself.
 
-### Try it in one minute
-
-**[Add "File review for ACD users" to Claude](https://claude.ai/customize/plugins/id/859b777f-192e-4abd-9e71-acf2c168d4fe%40anthropic-plugin-directory?via=directory)**, from Claude's plugin directory. Then attach an FEC exported from ACD and ask *"Review this file before closing."* No API key, nothing to install on your computer. This skill works on the file you attach: to let Claude read ACD directly, install the connector below.
-
 ### Claude Desktop
 
 1. Download **[mcp-acd.mcpb](https://github.com/maxencelobry/mcp-acd/releases/latest/download/mcp-acd.mcpb)**.
