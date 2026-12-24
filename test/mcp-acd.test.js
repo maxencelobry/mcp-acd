@@ -10,11 +10,22 @@ import { clientFiles, day, ledgerLines, openItems, possibleDuplicates, split, va
 import { review, scan } from '../server/analysis.js';
 import { CATALOG, createClient, readConfig } from '../server/acd.js';
 import { createServer } from '../server/index.js';
+import { pack } from '../server/compact.js';
 import { rulesFromSettings, withRules } from '../server/rules.js';
 import './report.test.js';
 
 const reply = (status, data) => new Response(status === 204 ? null : JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
 const YEARS = [{ DateDebut: '01/01/2025', DateFin: '31/12/2025', Courant: 0 }, { DateDebut: '2026-01-01', DateFin: '2026-12-31', Courant: 1 }];
+
+/** The tables of an answer back into lists of objects, as a reader understands them. */
+const unpack = v => {
+  if (Array.isArray(v)) return v.map(unpack);
+  if (!v || typeof v !== 'object') return v;
+  if (!Array.isArray(v.rows) || !(v.columns || v.everyRow)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, unpack(x)]));
+  const names = v.columns?.split('|'), value = x => (/^-?\d{1,12}(\.\d+)?$/.test(x) && !/^0\d/.test(x) ? Number(x) : x === 'true' ? true : x === 'false' ? false : x);
+  const list = v.rows.map(r => ({ ...v.everyRow, ...(names ? Object.fromEntries(r.split('|').map((x, i) => [names[i], value(x)]).filter(([, x]) => x !== '')) : r) }));
+  return names?.[0] === 'line' ? Object.fromEntries(list.map(({ line, ...x }) => [line, x])) : list;
+};
 
 /** `answers` overrides a path; every request is kept in `sent`. */
 async function start({ env = {}, answers = {} } = {}) {
@@ -38,7 +49,7 @@ async function start({ env = {}, answers = {} } = {}) {
   const config = readConfig({ ACD_URL: 'https://acd.test/cnx1', ACD_API_KEY: 'k', ACD_WRITE: 'true', ...env });
   const client = new Client({ name: 't', version: '1' }), [x, y] = InMemoryTransport.createLinkedPair();
   await Promise.all([createServer(createClient(config, { fetch, sleep: async () => {} })).connect(x), client.connect(y)]);
-  const call = async (name, args = {}) => { const r = await client.callTool({ name, arguments: args }), text = r.content[0].text; let data = null; try { data = JSON.parse(text); } catch { /* an error message */ } return { error: Boolean(r.isError), text, data }; };
+  const call = async (name, args = {}) => { const r = await client.callTool({ name, arguments: args }), text = r.content[0].text; let data = null; try { data = unpack(JSON.parse(text)); } catch { /* an error message */ } return { error: Boolean(r.isError), text, data }; };
   return { call, sent, ledger, client, writes: () => sent.filter(s => s.path === '/v1/compta/ecriture') };
 }
 const invoice = (over = {}) => ({ journal: 'AC', date: '2026-03-10', piece: 'F1', label: 'Facture Dupont', lines: [{ account: '60700000', debit: 100 }, { account: '44566000', debit: 20 }, { account: 'FDUPONT', credit: 120 }], ...over });
@@ -277,12 +288,28 @@ test('the portfolio scan and the client report', async () => {
 test('answers are compact: tables, chosen fields, no empty values', async () => {
   const s = await company([book('60700000', '2025-03-10', 5, 0), book('60700000', '2025-03-11', 7, 0)]);
   const { data } = await s.call('ledger', { account: '607' });
-  assert.deepEqual(data.rows[0].slice(0, 2), ['2025-03-11', '60700000']);
-  assert.equal(data.rows[0].length, data.columns.length);
+  assert.deepEqual([data.lines[0].date, data.lines[0].account, data.lines[0].debit], ['2025-03-11', '60700000', 7]);
   assert.deepEqual((await s.call('read_operation', { operation: 'GET /v1/compta/comptes/generaux', fields: ['Code'] })).data, [{ Code: '60700000' }]);
   const many = await start({ answers: { '/v1/compta/devise': () => reply(200, Array.from({ length: 150 }, (_, i) => ({ Code: i, Vide: null }))) } });
   const list = (await many.call('read_operation', { operation: 'GET /v1/compta/devise' })).data;
-  assert.deepEqual([list.count, list.list.length, 'Vide' in list.list[0]], [150, 100, false]);
+  assert.deepEqual([list.count, list.list.length, 'Vide' in list.list[0]], [150, 30, false]);
+});
+
+test('a table says exactly what the list said, whatever is in the labels', () => {
+  const list = [{ d: '2026-01-01', l: 'A|B', n: 0, x: null, s: { a: 1, b: [] } }, { d: '2026-01-02', l: 'two\nlines', n: -1.5, s: { a: 1 } }, { d: '2026-01-03', l: '', n: 3, s: { a: 1 }, t: ['p', 'q'] }], t = pack({ list }).list;
+  assert.deepEqual(t, { everyRow: { 's.a': 1 }, columns: 'd|l|n|t', rows: ['2026-01-01|A/B|0|', '2026-01-02|two lines|-1.5|', '2026-01-03||3|p, q'] });
+  // Too wide to be read by counting columns, or with lists inside: the names stay beside the values.
+  const wide = Array.from({ length: 3 }, (_, i) => Object.fromEntries(Array.from({ length: 14 }, (_, c) => [`c${c}`, `${i}-${c}`])));
+  assert.deepEqual(pack(wide), { rows: wide });
+  const deep = Array.from({ length: 3 }, (_, i) => ({ i, more: [{ a: i }] }));
+  assert.deepEqual(pack(deep), deep);
+  assert.deepEqual(pack([{ a: 1 }, { a: 1 }, { a: 1 }]), [{ a: 1 }, { a: 1 }, { a: 1 }], 'how many there are is not lost');
+  assert.deepEqual(pack([{ a: 0, b: 1 }, { a: 0, b: 2 }, { a: 0, b: 3 }]).everyRow, { a: '0' });
+});
+
+test('a ledger cut short still gives every month, and adds up', async () => {
+  const { data } = await (await company(months.flatMap(m => Array.from({ length: 10 }, (_, i) => book('60700000', `2025-${m}-${10 + i}`, 10, 0))))).call('ledger', { account: '607' });
+  assert.deepEqual([data.count, data.lines.length, data.byMonth.length, data.byMonth.reduce((t, x) => t + x.debit, 0), data.totalDebit], [120, 60, 12, 1200, 1200]);
 });
 
 test('a client file opened late by ACD is never read in place of another', async () => {

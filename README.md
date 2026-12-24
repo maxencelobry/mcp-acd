@@ -52,7 +52,7 @@ It is a paid service, read only and hosted in France. It keeps neither your ACD 
 /plugin install mcp-acd@mcp-acd
 ```
 
-Claude then asks for your ACD address and key. The plugin also brings a [skill](skills/acd-accounting/SKILL.md) that teaches Claude which tool to use first, which saves tokens. It needs Node.js 20.10 or later.
+Claude then asks for your ACD address and key. It needs Node.js 20.10 or later.
 
 ### Other assistants
 
@@ -90,7 +90,7 @@ Ask in French or in any other language.
 
 ## Tools
 
-Figures are worked out by the server, not by the model. The assistant explains them.
+Figures are worked out by the server, not by the model: the assistant explains them. Answers come as compact tables, which saves your tokens with nothing to install.
 
 | | Tools |
 |---|---|
