@@ -101,6 +101,7 @@ export function createClient(config, { fetch: send = fetch, sleep = ms => new Pr
         if (task?.signal.aborted) throw stopped();
         if (e?.code === 'TOO_LARGE') throw tooLarge();
         if (retry && attempt < 2) { await sleep(1000 * (attempt + 1)); continue; }
+        if (/CERT|SELF_SIGNED|ISSUER|SIGNATURE/.test(e?.code ?? '')) throw new AcdError('The certificate of this ACD server is not valid.');
         // A write that got no answer may still have gone through: sending it again could book it twice.
         throw Object.assign(new AcdError(e?.code === 'BUSY' ? 'The server is busy. Try again in a moment.' : retry ? 'The ACD server does not answer. Check the address, or try again in a moment.' : 'ACD did not answer, so it is unknown whether this was written. Read the data back before trying again.'), { unanswered: true });
       }
@@ -130,9 +131,11 @@ export function createClient(config, { fetch: send = fetch, sleep = ms => new Pr
     if (refused) throw refused;
     const r = await http('POST', '/v1/authentification', { body: { Identifiant: config.user, MotDePasse: config.password }, retry: false, task, max: 64 * 1024 }).catch(e => { throw e.unanswered ? silent() : e; });
     if (r.status === 404) throw new AcdError('No ACD API at this address. Check the server and the connection reference (CNX).');
-    if (r.status >= 500) throw new AcdError('The ACD server is not working properly. Try again in a moment.');
+    // A wrong password is a 401. Overloaded, ACD answers 400 or 429, which must not lock the firm out until the access is
+    // forgotten; but an answer that speaks of the login counts as a refusal, whatever its number.
+    if (r.status >= 500 || (r.status >= 400 && ![401, 403].includes(r.status) && !/mot de passe|identifiant|tentative|bloqu|incorrect|authentif/i.test(r.text))) throw new AcdError('The ACD server is not working properly. Try again in a moment.');
     if (r.status === 200 && r.data?.UUID && !(typeof r.data.UUID === 'string' && r.data.UUID.length <= 300)) throw silent(); // kept in memory for as long as the access is used
-    if (r.status !== 200 || !r.data?.UUID) throw (refused = new AcdError('ACD refuses this login or password. Fix them in the settings, then restart.'));
+    if (r.status !== 200 || !r.data?.UUID) throw (refused = new AcdError(`ACD refuses this login or password. ${config.again ?? 'Fix them in the settings, then restart.'}`));
     uuid = r.data.UUID;
     current = null;
   }
@@ -179,7 +182,7 @@ export function createClient(config, { fetch: send = fetch, sleep = ms => new Pr
         if (r.status === 204) return known.write ? null : [];
         if (r.status === 401 && /clefs? API/i.test(r.text)) throw new AcdError('ACD does not open this operation to a client API key. It needs an API user of the firm.');
         if (r.status === 401 && !config.key && attempt === 0) { uuid = null; continue; }
-        if (r.status === 401 || r.status === 403) throw new AcdError(config.key ? 'ACD refuses this API key: revoked, expired or mistyped.' : 'ACD refuses this operation: check the rights of the API user.');
+        if (r.status === 401 || r.status === 403) throw new AcdError(config.key ? `ACD refuses this API key: revoked, expired or mistyped. ${config.again ?? ''}`.trim() : 'ACD refuses this operation: check the rights of the API user.');
         if (/initialis/i.test(r.text)) throw new AcdError('This client file is not shared on i-Suite Expert: turn sharing on in Comptabilité Expert (i-Suite Expert menu, Gestion du partage).');
         if (!known.write && r.status === 400 && /date/i.test(r.text)) throw new AcdError('ACD refuses this period for this client file.');
         throw new AcdError(`ACD refused ${operation} (HTTP ${r.status}). ${/<html/i.test(r.text) ? '' : quoted(r.data)}`.trim());

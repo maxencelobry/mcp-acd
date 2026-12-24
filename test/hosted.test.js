@@ -325,7 +325,7 @@ test('the address of the home page or of the demo page connects like the real on
   app = createHttpApp(config, { access: hostedAccess(config, { send, log: () => {} }), createServer });
   try {
     const token = (await tokensFor(A)).access_token; // same secret, same firms: the access holds on both servers
-    for (const path of ['/mcp', '/', '', '/demo', '/demo/']) {
+    for (const path of ['/mcp', '/', '', '/demo', '/demo/', '/guide', '/sse', '/MCP', '/Demo', '/mcp/mcp', '/mcp%20', '/mcp.']) {
       const refused = await fetch(home + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
       assert.equal(refused.status, 401, path);
       const about = await (await fetch(/resource_metadata="([^"]+)"/.exec(refused.headers.get('www-authenticate'))[1])).json();
@@ -338,8 +338,30 @@ test('the address of the home page or of the demo page connects like the real on
       assert.equal((await fetch(home + path, { headers: { accept: 'text/event-stream', authorization: `Bearer ${token}` } })).status, 405, path);
     }
     for (const path of ['/', '/demo']) assert.match(await (await fetch(home + path, { headers: { accept: 'text/html,*/*' } })).text(), /<h1/);
-    assert.equal((await fetch(`${home}/guide`, { method: 'POST' })).status, 404);
+    for (const [path, status, said] of [['/mcp', 200, /se colle dans votre IA/], ['/nulle-part', 404, /n’existe pas/]]) {
+      const r = await fetch(home + path, { headers: { accept: 'text/html,*/*' } });
+      assert.equal(r.status, status);
+      assert.match(await r.text(), said);
+    }
   } finally { node.closeAllConnections(); node.close(); }
+});
+
+test('what is pasted with its surroundings still connects, and a refusal by ACD is not remembered', async () => {
+  for (const typed of [{ code: `Code d’accès : ${codeA.toLowerCase()}` }, { url: 'Adresse : https://a.test/cnx1/ ' }, { url: 'http://a.test/cnx1' }, { url: '<https://a.test/cnx1>' }]) {
+    const r = await approve(await register(), { ...A, ...typed }, '9.9.9.9');
+    assert.equal(r.status, 302, JSON.stringify(typed));
+  }
+  let locked = false;
+  const acd = async (u, o) => (locked && u.endsWith('/v1/authentification') ? new Response('{"Message":"non"}', { status: 401, headers: { 'content-type': 'application/json' } }) : send(u, o));
+  const access = hostedAccess({ firms: readFirms(file) }, { send: acd, patience: 3000 }), login = { way: 'user', code: codeA, url: 'https://a.test/cnx1', user: 'u', password: 'good' };
+  const grant = await access.enter(login, BACK), t = () => access.task(grant, () => false);
+  const read = async () => { const task = await t(); try { return await access.acd(grant, url, task).call('GET /v2/dossiers', { task }); } finally { task.end(); } };
+  locked = true;
+  await assert.rejects(read(), /disconnect ACD in this assistant/);
+  locked = false;
+  await assert.rejects(read(), /refuses this login/); // never tried again by itself
+  await access.enter(login, BACK);
+  assert.ok(await read());
 });
 
 test('a full firm waits a moment for a place instead of being refused', async () => {

@@ -92,7 +92,7 @@ export function publicFetch(url, { method, headers, body, signal, who = '', max 
 
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I/L: the code is read out on the phone
 export const newCode = () => Array.from({ length: 3 }, () => Array.from({ length: 5 }, () => LETTERS[randomInt(LETTERS.length)]).join('')).join('-');
-const codeHash = code => sha(`firm ${String(code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')}`);
+const codeHash = code => sha(`firm ${String(code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(-15)}`);
 /** An ACD server and its connection reference, however the address was copied. */
 const placeOf = url => { try { return readConfig({ ACD_URL: url, ACD_API_KEY: '-' }).base.slice(0, -4).toLowerCase(); } catch { return null; } };
 /** `url` is optional: the code then opens that ACD only, and is of no use to another firm. So is `days`, for a trial. */
@@ -154,6 +154,10 @@ const inFrench = m => (/must include the connection|address is not valid|must st
   : /refuses this API key|does not open this operation/.test(m) ? 'ACD refuse cette clé API. Copiez-la en entier, ou créez-en une autre.'
   : /has closed/.test(m) ? 'Votre cabinet a fermé ce dossier à l’IA.'
   : /refuses this login/.test(m) ? 'ACD refuse cet identifiant ou ce mot de passe. Attention, ACD bloque l’utilisateur dix minutes après cinq erreurs.'
+  : /No ACD API/.test(m) ? 'Un serveur répond à cette adresse, mais pas votre ACD. Après le nom du serveur doit venir votre référence de connexion, par exemple https://isuite.votre-cabinet.fr/cnx1225'
+  : /check the rights/.test(m) ? 'ACD accepte cet utilisateur, mais ne lui ouvre aucun dossier. Vérifiez ses droits dans Gestion des Accès API.'
+  : /certificate/.test(m) ? 'Le certificat de sécurité de votre serveur ACD est incomplet ou périmé. Transmettez ce message à votre informaticien.'
+  : /not working properly|busy/.test(m) ? 'Votre ACD met trop de temps à répondre ou est surchargé. Réessayez dans quelques minutes.'
   : 'ACD ne répond pas à cette adresse. Vérifiez-la, et que votre ACD s’ouvre bien depuis l’extérieur du cabinet.');
 
 /** Safe to save anywhere. A long name is cut before its extension: the extension decides which program opens it. */
@@ -168,8 +172,9 @@ export function hostedAccess({ firms, demo }, { send = publicFetch, patience = 2
   // and leaves at least half of the places to the real ones.
   const DEMO = { firm: 'demo', url: demo, user: 'demo', password: 'demo' };
   const active = (id, url, ai) => (id === 'demo' ? Boolean(demo) && (url === undefined || url === demo) : firms.active(id, url, ai));
-  const connect = grant => withRules(createClient({ ...readConfig(settings(grant)), write: false, folder: '' }, { fetch: send }), () => firms.rules?.(grant.firm) ?? readRules({ payroll: false }));
+  const connect = grant => withRules(createClient({ ...readConfig(settings(grant)), write: false, folder: '', again: 'Tell the user to disconnect ACD in this assistant’s connectors, then connect it again with the current access.' }, { fetch: send }), () => firms.rules?.(grant.firm) ?? readRules({ payroll: false }));
   const say = (firm, event) => log(`firm=${firm} ${event}`);
+  const idOf = g => sha(JSON.stringify([g.firm, g.ai, g.url, g.key, g.user, g.password]));
   const clients = new Map(), files = new Map(), calls = new Map(), inside = new Map(), used = new Map(), readFor = new Map(), waiting = new Map();
   let hour = Math.floor(Date.now() / (60 * MINUTE));
   let everyone = 0, read = 0, held = 0;
@@ -243,11 +248,11 @@ export function hostedAccess({ firms, demo }, { send = publicFetch, patience = 2
       if (body.demo && demo) return DEMO;
       const firm = firms.byCode(body.code);
       if (!firm) throw new AcdError('Ce code d’accès n’est pas reconnu.');
-      if (over(firm)) throw new AcdError(`Ce code d’accès s’est terminé le ${firm.until.split('-').reverse().join('/')}. Écrivez-nous pour continuer.`);
+      if (over(firm)) throw new AcdError(`Ce code d’accès s’est terminé le ${firm.until.split('-').reverse().join('/')}. Écrivez à maxencelobryz@gmail.com pour continuer.`);
       const ai = aiOf(back);
       if (!mayUse(firm, ai)) throw new AcdError(`Votre cabinet n’a pas autorisé ${AIS[ai]}. Il accepte seulement : ${firm.only.map(x => AIS[x]).join(', ')}.`);
       const text = k => String(body[k] ?? '').trim().slice(0, 500), byKey = body.way !== 'user';
-      const grant = { firm: firm.id, ai, url: text('url'), ...(byKey ? { key: text('key') } : { user: text('user'), password: String(body.password ?? '').slice(0, 500) }) };
+      const grant = { firm: firm.id, ai, url: (/https?:\/\/[^\s<>"«»]+/i.exec(text('url'))?.[0] ?? text('url')).replace(/^http:/i, 'https:'), ...(byKey ? { key: text('key') } : { user: text('user'), password: String(body.password ?? '').slice(0, 500) }) };
       if (!maySee(firm, grant.url) && placeOf(grant.url)) throw new AcdError('Ce code est réservé à l’adresse ACD de votre cabinet. Vérifiez l’adresse, ou écrivez-nous si elle a changé.');
       const t = tooOften(firm.id) ? null : task(firm.id, patience);
       if (!t) throw new AcdError('Trop de demandes en même temps. Réessayez dans un instant.');
@@ -258,6 +263,7 @@ export function hostedAccess({ firms, demo }, { send = publicFetch, patience = 2
         late.catch(() => {});
         await Promise.race([clientFiles(within(acd, t)), late]);
       } catch (e) { throw new AcdError(inFrench(e instanceof AcdError ? e.message : '')); } finally { t.end(); }
+      clients.delete(idOf(grant)); // it may still hold a refusal that ACD has just lifted
       return grant;
     },
     active: grant => Boolean(grant?.firm) && active(grant.firm, grant.url, grant.ai),
@@ -265,7 +271,7 @@ export function hostedAccess({ firms, demo }, { send = publicFetch, patience = 2
     entered: (grant, client, ip) => say(grant.firm, `connected with="${String(client).replace(/[^\p{L}\p{N} .()-]/gu, '').slice(0, 40)}" access=${grant.key ? 'key' : 'user'} ip=${ip}`),
     /** One client per access, kept while it is used, so that its calls to ACD still leave one at a time. */
     acd(grant, publicUrl, t) {
-      const id = sha(JSON.stringify([grant.firm, grant.ai, grant.url, grant.key, grant.user, grant.password]));
+      const id = idOf(grant);
       let c = clients.get(id);
       if (!c) {
         if (clients.size >= 500) clients.delete(clients.keys().next().value);

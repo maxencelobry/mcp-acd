@@ -149,15 +149,15 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
   // Some clients send their secret as Basic credentials, which the SDK does not read.
   app.use('/token', express.urlencoded({ extended: false }), (req, _res, next) => {
     const basic = /^Basic (.+)$/i.exec(req.headers.authorization ?? '')?.[1];
-    if (basic && req.body && !req.body.client_id) { const [id, secret] = Buffer.from(basic, 'base64').toString('utf8').split(':').map(x => { try { return decodeURIComponent(x); } catch { return x; } }); Object.assign(req.body, { client_id: id, client_secret: secret }); }
+    if (basic && req.body && !req.body.client_secret) { const [id, secret] = Buffer.from(basic, 'base64').toString('utf8').split(':').map(x => { try { return decodeURIComponent(x); } catch { return x; } }); Object.assign(req.body, { client_id: id, client_secret: secret }); }
     next();
   });
   // Written here rather than by the SDK, to announce the "iss" parameter: with it, ChatGPT always comes back to the same
   // address. offline_access is announced because ChatGPT stays signed in only then.
   const describe = (path, data) => app.get(path, (_req, res) => res.set({ 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'cache-control': 'public, max-age=300' }).json(data));
   app.options('/.well-known/{*any}', (_req, res) => res.set({ 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }).sendStatus(204));
-  // People paste the address they have before them: the home page's or the demo page's. A POST there is an assistant, so it
-  // gets the same answer as on /mcp, and each address describes itself, since a strict assistant compares the two.
+  // People paste the address they have before them: the demo page's, the guide's, /sse. A POST there is an assistant, so it
+  // gets the same answer as on /mcp. A strict assistant compares its address with the one described: any starts with "/".
   const doors = ['/mcp', '/', ...(door.demo ? ['/demo'] : [])], described = path => `/.well-known/oauth-protected-resource${path === '/' ? '/home' : path}`;
   for (const path of doors) describe(path === '/mcp' ? [described(path), '/.well-known/oauth-protected-resource'] : described(path), { resource: `${publicUrl}${path}`, authorization_servers: [publicUrl], scopes_supported: ['offline_access'], bearer_methods_supported: ['header'], resource_name: 'ACD (mcp-acd)' });
   describe('/.well-known/oauth-authorization-server', { issuer: publicUrl, authorization_endpoint: `${publicUrl}/authorize`, token_endpoint: `${publicUrl}/token`, registration_endpoint: `${publicUrl}/register`, response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['client_secret_post', 'client_secret_basic', 'none'], scopes_supported: ['offline_access'], authorization_response_iss_parameter_supported: true });
@@ -178,7 +178,7 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
     if (!r) return html(res, 400, door.hosted ? notice('Cette page a expiré', 'Relancez la connexion depuis votre assistant.') : notice('This page has expired', 'Start the connection again from your assistant.'));
     for (const [ip, a] of attempts) if (a.since < now() - 600) attempts.delete(ip);
     const from = sender(req.ip), mine = attempts.get(from) ?? { since: now(), n: 0 };
-    if (mine.n >= 10) return html(res, 429, consent(body.request, door.hosted ? 'Trop d’essais. Attendez dix minutes.' : 'Too many attempts. Wait ten minutes.', body));
+    if (mine.n >= 10 && !(body.demo && door.demo)) return html(res, 429, consent(body.request, door.hosted ? 'Trop d’essais. Attendez dix minutes.' : 'Too many attempts. Wait ten minutes.', body));
     attempts.set(from, mine);
     mine.n++;
     let grant;
@@ -196,7 +196,7 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
     const token = /^Bearer (.+)$/i.exec(req.headers.authorization ?? '')?.[1]?.trim() ?? req.headers['x-api-key'];
     const grant = token && (door.direct?.(token) ? {} : open('access', token)?.grant);
     if (grant && door.active(grant)) { req.grant = grant; return next(); }
-    res.status(401).set('www-authenticate', `Bearer ${token ? 'error="invalid_token", ' : ''}resource_metadata="${publicUrl}${described(doors.find(d => d === req.path.replace(/(.)\/+$/, '$1').toLowerCase()) ?? '/mcp')}"`).json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Sign in first' } });
+    res.status(401).set('www-authenticate', `Bearer ${token ? 'error="invalid_token", ' : ''}resource_metadata="${publicUrl}${described(doors.find(d => d === req.path.replace(/(.)\/+$/, '$1')) ?? '/')}"`).json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Sign in first' } });
   };
   // Once, whichever comes first. A request queued behind another on the same connection never sees its own "close".
   const whenGone = (req, res, run) => {
@@ -223,7 +223,7 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
   });
 
   let running = 0;
-  app.post(doors, signedIn, express.json({ limit: door.hosted ? '200kb' : '2mb' }), async (req, res) => {
+  app.post('/{*any}', signedIn, express.json({ limit: door.hosted ? '200kb' : '2mb' }), async (req, res) => {
     // One message per request, as the protocol now has it: a list of a hundred would count as one.
     if (door.hosted && Array.isArray(req.body)) return res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Send one message at a time.' } });
     if (gone(req, res)) return; // while its body was being read: "close" has passed
@@ -241,13 +241,16 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
     await transport.handleRequest(req, res, req.body);
   });
   const usePost = (_req, res) => res.status(405).set('allow', 'POST').json({ jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Use POST' } });
+  // Someone who opens this address to see what it is: tell them where it goes.
+  const person = req => door.hosted && req.method === 'GET' && /text\/html/.test(req.headers.accept ?? '');
+  app.get('/mcp', (req, res, next) => (person(req) ? html(res, 200, notice('Cette adresse se colle dans votre IA', `Copiez ${publicUrl}/mcp dans les connecteurs de Claude, ChatGPT, Mistral ou Copilot Studio. Pour le mode d’emploi, cliquez sur « Connecteur ACD » en haut de cette page.`)) : next()));
   app.all('/mcp', signedIn, usePost);
   // An assistant also tries to listen with a GET, and must not be handed the page a person would see.
-  app.get(doors.slice(1), (req, res, next) => (/text\/event-stream/.test(req.headers.accept ?? '') ? usePost(req, res) : next()));
-  app.delete(doors.slice(1), usePost);
+  app.get('/{*any}', (req, res, next) => (/text\/event-stream/.test(req.headers.accept ?? '') ? usePost(req, res) : next()));
+  app.delete('/{*any}', usePost);
   app.get('/', (_req, res) => html(res, 200, door.hosted ? hostedPages.home(publicUrl, door.demo) : page('mcp-acd', `<h1>mcp-acd is running</h1><p>Add this address to your assistant:</p><p><b>${esc(publicUrl)}/mcp</b></p>`)));
   if (door.hosted) for (const [path, make] of [['/confidentialite', hostedPages.privacy], ['/guide', hostedPages.guide], ...(door.demo ? [['/demo', hostedPages.demo]] : [])]) app.get(path, (_req, res) => html(res, 200, make(publicUrl)));
-  app.use((_req, res) => res.status(404).json({ error: 'not_found' }));
+  app.use((req, res) => (person(req) ? html(res, 404, notice('Cette page n’existe pas', 'Vérifiez l’adresse, ou cliquez sur « Connecteur ACD » en haut de cette page.')) : res.status(404).json({ error: 'not_found' })));
   app.use((_err, _req, res, _next) => { if (!res.headersSent) res.status(400).json({ error: 'bad_request' }); });
   return app;
 }

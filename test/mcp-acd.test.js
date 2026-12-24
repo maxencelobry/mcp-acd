@@ -166,9 +166,17 @@ test('an API user: the dossier is set before each read, an expired session is re
   await s.call('read_operation', { dossier: 'A', operation: 'GET /v1/compta/devise' });
   assert.deepEqual(s.sent.map(x => x.path), ['/v1/authentification', '/v1/sessions/dossier', '/v1/compta/devise', '/v1/authentification', '/v1/sessions/dossier', '/v1/compta/devise']);
   assert.equal(s.sent.at(-1).headers.UUID, 'S2');
-  const bad = await start({ env, answers: { '/v1/authentification': () => reply(400, {}) } });
+  const bad = await start({ env, answers: { '/v1/authentification': () => reply(401, { Message: 'Il vous reste 4 tentatives' }) } });
   for (let i = 0; i < 3; i++) assert.match((await bad.call('fiscal_years', { dossier: 'A' })).text, /refuses this login/);
   assert.equal(bad.sent.length, 1);
+  const said = await start({ env, answers: { '/v1/authentification': () => reply(400, { Message: 'Mot de passe incorrect' }) } });
+  for (let i = 0; i < 3; i++) assert.match((await said.call('fiscal_years', { dossier: 'A' })).text, /refuses this login/);
+  assert.equal(said.sent.length, 1);
+  // Overloaded, ACD answers 400 or 429 without a word: the next question must go through.
+  const tired = await start({ env, answers: { '/v1/authentification': ({ n }) => (n === 1 ? reply(400, {}) : n === 2 ? reply(429, {}) : reply(200, { UUID: 'S' })), '/v1/compta/devise': () => reply(200, []) } });
+  const ask = () => tired.call('read_operation', { dossier: 'A', operation: 'GET /v1/compta/devise' });
+  for (let i = 0; i < 2; i++) assert.match((await ask()).text, /not working properly/);
+  assert.doesNotMatch((await ask()).text, /not working|refuses/);
 });
 
 test('an API user must name the client file: the last one opened may be a colleague’s', async () => {
