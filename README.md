@@ -35,11 +35,9 @@ The connector already runs at `https://acd.maxencelobry.tech/mcp`.
 3. A sign-in page opens. Type your access code, the address of your ACD (copy it from your browser when ACD is open), and an [API user or an API key](#which-access-to-use).
 4. Ask your first question, for example *"Review this file before closing."*
 
-New to ACD's API? [This guide](https://acd.maxencelobry.tech/guide) shows how to create the access, step by step (in French).
+New to ACD's API? [This guide](https://acd.maxencelobry.tech/guide) shows how to create the access (in French).
 
-The access code belongs to your firm and only opens the service: it gives no access to any ACD by itself. Each person also needs an ACD access of their own, and sees only what that access opens. If the subscription ends, the code is removed and the connection stops at once.
-
-It is read only, hosted in France, and keeps neither your ACD access nor your accounting data on disk. [How your data is handled](https://acd.maxencelobry.tech/confidentialite) (in French). It is a paid service: the code in this repository stays free to run yourself.
+It is a paid service, read only and hosted in France. It keeps neither your ACD access nor your accounting data on disk: [how your data is handled](https://acd.maxencelobry.tech/confidentialite) (in French). The code in this repository stays free to run yourself.
 
 ### Claude Desktop
 
@@ -87,10 +85,7 @@ Ask in French or in any other language.
 - "Review this file before closing."
 - "Which clients should I call this week?"
 - "Prepare my meeting with this client, with a report to hand over."
-- "Why did expenses go up compared with last year?"
-- "Which customers have owed money for more than 60 days?"
 - "Were any supplier invoices booked twice?"
-- "Match the open invoices with their payments and suggest the lettering."
 - "Book this phone bill: €120 including 20% VAT, supplier Orange."
 
 ## Tools
@@ -120,6 +115,9 @@ The last row covers 142 operations of the ACD API: 89 that read and 53 that writ
 
 ## Settings
 
+<details>
+<summary>All the variables</summary>
+
 | Variable | Meaning |
 |---|---|
 | `ACD_URL` | Your ACD address with its connection reference, such as `https://isuite.your-firm.fr/cnx1225` |
@@ -130,15 +128,17 @@ The last row covers 142 operations of the ACD API: 89 that read and 53 that writ
 | `ACD_BLOCKED` | Codes of the client files closed to the assistant, such as `DURAND, LEFEBVRE`. With an API user, engagements, contacts, documents, payroll and the firm's own invoices close too, since ACD does not always say which client they belong to |
 | `ACD_CLOSED` | `payroll`, `documents`, or both |
 
-[Online mode](docs/assistants.md#in-the-browser) adds `ACD_ACCESS_KEY`, `ACD_PUBLIC_URL`, `HOST` and `PORT`. A server shared by several firms has [its own settings](docs/assistants.md#in-the-browser).
+[Online mode](docs/assistants.md#in-the-browser) has a few more.
+
+</details>
 
 ## Status
 
 Early version: start with a test file, and check what the assistant says before relying on it.
 
-- **Tried on ACD's sandbox with an API key:** analysis, review, client report, entries, lettering, account creation, document upload, FEC export.
-- **Not yet tried on a real server:** the API user access, so the portfolio scan over several files, and document download.
-- **Assistants:** Codex and GitHub Copilot CLI each answered a full review question on the sandbox file, with the right revenue, net result and findings. The browser sign-in was run in full with the official MCP client on the sandbox file, but ChatGPT, Mistral and Copilot Studio have not been tried for real yet.
+- **Tried on ACD's sandbox, with an API key:** analysis, review, client report, entries, lettering, account creation, document upload, FEC export.
+- **Not yet tried on a real server:** the API user access and document download.
+- **Not yet tried for real:** ChatGPT, Mistral and Copilot Studio.
 
 ## Development
 
@@ -148,13 +148,9 @@ npm test
 npm run bundle
 ```
 
-`server/` holds the source and `dist/mcp-acd.mjs` the single file that gets installed. `node scripts/try.mjs` runs a tour on a file of your own, with the settings above.
+`server/` holds the source, `dist/mcp-acd.mjs` the single file that gets installed. Found a bug? [Open an issue](https://github.com/maxencelobry/mcp-acd/issues), without any client data in it.
 
-Found a bug? [Open an issue](https://github.com/maxencelobry/mcp-acd/issues), without any client data in it.
-
-## Setup and training
-
-The software is free. For help installing it in your firm and training your team on your own cases, contact [Maxence Lobry on LinkedIn](https://www.linkedin.com/in/maxencelobry).
+Need help installing it in your firm? Contact [Maxence Lobry on LinkedIn](https://www.linkedin.com/in/maxencelobry).
 
 ## License
 
