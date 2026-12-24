@@ -36,13 +36,18 @@ export function readConfig(env = process.env) {
 function buildPath(operation, params = {}, query = {}) {
   const path = operation.slice(operation.indexOf(' ') + 1).replace(/\{(\w+)\}|[^{}]+/g, (part, name) => {
     if (!name) return encodeURI(part);
-    const v = String(params[name] ?? '');
-    // "." and ".." survive encoding and would climb to another operation.
-    if (!v || /^\.+$/.test(v)) throw new AcdError(`Missing or invalid path parameter: ${name}`);
+    const given = params[name], v = String(given ?? '');
+    // A list would become text here, unseen by whoever checked it. "..", or a slash that ACD decodes too early, would
+    // climb to another operation.
+    if (!['string', 'number'].includes(typeof given) || !v || v.length > 200 || /^\.+$|[/\\%?#;\p{Cc}]/u.test(v)) throw new AcdError(`Missing or invalid path parameter: ${name}`);
     return encodeURIComponent(v);
   });
   const q = new URLSearchParams();
-  for (const [k, v] of Object.entries(query)) for (const x of [v].flat()) if (x !== undefined && x !== null) q.append(k, String(x));
+  for (const [k, v] of Object.entries(query)) for (const x of Array.isArray(v) ? v : [v]) {
+    if (x === undefined || x === null) continue;
+    if (typeof x === 'object') throw new AcdError(`"${k}" must be a plain value, or a list of plain values.`);
+    q.append(k, String(x));
+  }
   return path + (q.size ? `?${q}` : '');
 }
 
@@ -58,7 +63,7 @@ const acdMessage = data => {
 const quoted = data => { const m = acdMessage(data); return m ? `Text sent by ACD: "${m}"` : ''; };
 
 export function createClient(config, { fetch: send = fetch, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
-  let uuid = null, current = null, refused = null;
+  let uuid = null, current = null, opened = null, refused = null; // `opened`: the code ACD itself gives for the file it opened
 
   // One at a time. A question whose asker has left gives its place up at once, instead of waiting behind a slow server.
   const line = [];
@@ -137,7 +142,7 @@ export function createClient(config, { fetch: send = fetch, sleep = ms => new Pr
     if (r.status === 200 && r.data?.UUID && !(typeof r.data.UUID === 'string' && r.data.UUID.length <= 300)) throw silent(); // kept in memory for as long as the access is used
     if (r.status !== 200 || !r.data?.UUID) throw (refused = new AcdError(`ACD refuses this login or password. ${config.again ?? 'Fix them in the settings, then restart.'}`));
     uuid = r.data.UUID;
-    current = null;
+    current = opened = null;
   }
 
   const mustName = (operation, dossier) => { if (!config.key && !dossier && !WHOLE_FIRM.test(operation)) throw new AcdError('Which client file? Give its code in "dossier", or look it up with list_client_files.'); };
@@ -154,7 +159,7 @@ export function createClient(config, { fetch: send = fetch, sleep = ms => new Pr
         if (!config.key) {
           if (!uuid) await logIn(task);
           if (dossier && dossier !== current) {
-            current = null; // unknown until ACD answers
+            current = opened = null; // unknown until ACD answers
             // Never asked again on the same session: ACD could carry out the first request late, after another client
             // file was opened, and the next reading would be of the wrong one.
             const s = await http('POST', '/v1/sessions/dossier', { body: dossier, headers: { UUID: uuid }, retry: false, task, whole: true }).catch(e => { uuid = null; if (task?.signal.aborted) throw e; return null; });
@@ -167,9 +172,14 @@ export function createClient(config, { fetch: send = fetch, sleep = ms => new Pr
             if (s.status === 401 && attempt === 0) { uuid = null; continue; } // the session expired
             if (s.status >= 500) { uuid = null; throw new AcdError('The ACD server is not working properly. Try again in a moment.'); }
             if (s.status !== 200) throw new AcdError(`Client file "${dossier}" was not found, or this access cannot see it.`);
-            // ACD says which file it opened: the last word on a file the firm closed (rules.js).
-            if (mayOpen && s.data?.Code && !mayOpen(s.data.Code)) { uuid = null; throw new AcdError('The firm has closed this client file to assistants.'); }
+            opened = s.data?.Code ?? null;
             current = dossier;
+          }
+          // ACD says which file it opened: the last word on a file the firm closed (rules.js), at every question, since
+          // the firm may have closed it a minute ago. When it did not say, it is asked; without an answer, nothing is read.
+          if (mayOpen && dossier) {
+            opened ??= (await http('GET', '/v1/sessions/dossier', { headers: { UUID: uuid }, retry: true, task }).catch(e => { uuid = null; throw e; })).data?.Code ?? null;
+            if (!opened || !mayOpen(opened)) { uuid = null; throw new AcdError(opened ? 'The firm has closed this client file to assistants.' : 'ACD does not say which client file it opened. Some are closed by the firm, so nothing was read.'); }
           }
         }
         const r = await http(method, path, { body, form, headers: config.key ? { 'X-API-KEY': config.key } : { UUID: uuid }, retry: !known.write, raw, task }).catch(e => { if (!e.tooLarge) uuid = null; throw e; }); // without an answer, the session is in an unknown state

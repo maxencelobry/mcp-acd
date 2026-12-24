@@ -6,14 +6,23 @@
 //   node firm.mjs <file> only <id> <claude|chatgpt|mistral|copilot|local…> | all   the assistants the firm accepts
 //   node firm.mjs <file> payroll | documents <id> <on|off>   payroll files are off until asked for
 //   node firm.mjs <file> list
+//   node firm.mjs <file> renew <id>   a new code; everyone signed in with the old one is out
 //   node firm.mjs <file> remove <id>
-import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { AIS, newCode, newFirm } from '../server/hosted.js';
+import { chmodSync, chownSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { AIS, newCode, newFirm, renewed } from '../server/hosted.js';
 import { readRules, sameCode } from '../server/rules.js';
 
 const [file, action, value, ...more] = process.argv.slice(2), address = more.find(x => !/^\d+$/.test(x)), days = more.find(x => /^\d+$/.test(x));
 const firms = file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];
-const save = list => { writeFileSync(`${file}.new`, `${JSON.stringify(list, null, 1)}\n`); chmodSync(`${file}.new`, 0o644); /* the server runs under another account, whatever the umask here */ renameSync(`${file}.new`, file); };
+// The server runs under another account: the file keeps the owner and the rights it was given.
+const save = list => {
+  const was = existsSync(file) ? statSync(file) : null;
+  writeFileSync(`${file}.new`, `${JSON.stringify(list, null, 1)}\n`);
+  let kept = Boolean(was);
+  try { if (was && process.platform !== 'win32') chownSync(`${file}.new`, was.uid, was.gid); } catch { kept = false; /* not ours to give: readable, or the server would let nobody in */ }
+  chmodSync(`${file}.new`, kept ? was.mode & 0o777 : 0o644);
+  renameSync(`${file}.new`, file);
+};
 if (file && action === 'add' && value?.trim()) {
   const code = newCode();
   let firm;
@@ -21,7 +30,7 @@ if (file && action === 'add' && value?.trim()) {
   save([...firms, firm]);
   console.log(`${firm.name}\nCode d’accès : ${code}\nRéservé à : ${firm.acd ?? 'aucune adresse, il marche avec n’importe quel ACD'}\nValable : ${firm.until ? `jusqu’au ${firm.until} inclus` : 'sans limite'}\nIdentifiant, pour le couper : ${firm.id}`);
 } else if (file && ['block', 'unblock'].includes(action) && more.length && firms.some(f => f.id === value)) {
-  const codes = more.map(sameCode).filter(Boolean), was = firms.find(f => f.id === value).blocked ?? [];
+  const codes = more.flatMap(x => x.split(/[,;]/)).map(sameCode).filter(Boolean), was = firms.find(f => f.id === value).blocked ?? [];
   const blocked = action === 'block' ? [...new Set([...was, ...codes])] : was.filter(c => !codes.includes(c));
   save(firms.map(f => (f.id === value ? { ...f, blocked } : f)));
   console.log(blocked.length ? `Dossiers fermés à l’IA : ${blocked.join(', ')}\nVérifiez avec le cabinet que ce sont bien les codes de ses dossiers.\nAvec un utilisateur API, les documents, la paie, les missions, les contacts et les factures du cabinet se ferment aussi : ACD n’y dit pas à quel dossier ils appartiennent.` : 'Aucun dossier fermé.');
@@ -36,6 +45,10 @@ if (file && action === 'add' && value?.trim()) {
   const said = f => { const r = readRules({ ...f, payroll: Boolean(f.payroll) }); return [r.blocked.size && `fermés : ${[...r.blocked].join(', ')}`, f.only && `IA : ${f.only.join(', ')}`, r.payroll && 'paie ouverte', !r.documents && 'documents fermés'].filter(Boolean).map(x => `  [${x}]`).join(''); };
   for (const f of firms) console.log(`${f.id}  ${f.since}  ${f.until ? `fin ${f.until}` : 'sans fin       '}  ${f.name}  ${f.acd ?? '(toutes adresses)'}${said(f)}`);
   if (!firms.length) console.log('Aucun cabinet.');
+} else if (file && action === 'renew' && firms.some(f => f.id === value)) {
+  const code = newCode();
+  save(firms.map(f => (f.id === value ? renewed(f, code) : f)));
+  console.log(`Nouveau code d’accès : ${code}\nL’ancien ne marche plus, et toutes les IA du cabinet doivent se reconnecter.`);
 } else if (file && action === 'remove' && firms.some(f => f.id === value)) {
   save(firms.filter(f => f.id !== value));
   console.log('Accès coupé.');
@@ -49,4 +62,4 @@ if (file && action === 'add' && value?.trim()) {
   if (logo?.length > 400_000) { console.error('Logo trop lourd : 300 Ko au plus.'); process.exit(1); }
   save(firms.map(x => (x.id === value ? { ...x, brand: { name: f.name, ...f.brand, ...(logo ? { logo } : {}), ...(color ? { color } : {}) } } : x)));
   console.log('Rapports au nom du cabinet : enregistré.');
-} else { console.error('Usage: node firm.mjs <file> add "<name>" [ACD address] [days] | until <id> <days|always> | brand <id> [logo] [#rrggbb] | block|unblock <id> <code…> | only <id> <claude|chatgpt|mistral|copilot|local…|all> | payroll|documents <id> <on|off> | list | remove <id>'); process.exit(1); }
+} else { console.error('Usage: node firm.mjs <file> add "<name>" [ACD address] [days] | until <id> <days|always> | brand <id> [logo] [#rrggbb] | block|unblock <id> <code…> | only <id> <claude|chatgpt|mistral|copilot|local…|all> | payroll|documents <id> <on|off> | list | renew <id> | remove <id>'); process.exit(1); }

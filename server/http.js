@@ -8,7 +8,7 @@
 //
 // Nothing is stored. Clients, codes and tokens are encrypted with a key drawn from the server's secret, so a restart logs
 // nobody out, and changing the secret logs everybody out.
-import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { basename } from 'node:path';
 import { InvalidTargetError, InvalidClientMetadataError, InvalidGrantError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { authorizationHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/authorize.js';
@@ -18,6 +18,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import express from 'express';
 import { AcdError } from './acd.js';
 import { readShared } from './files.js';
+import { mayGoBackTo } from './hosted.js';
 import { hostedPages } from './pages.js';
 
 const HOUR = 3600;
@@ -31,8 +32,19 @@ export function readHttpConfig(env = process.env) {
   let url;
   try { url = new URL(env.ACD_PUBLIC_URL); } catch { throw new AcdError('ACD_PUBLIC_URL is missing: the https address people reach this server at, for example https://acd.your-firm.fr'); }
   if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname)) throw new AcdError('ACD_PUBLIC_URL must start with https://');
-  return { accessKey, publicUrl: url.origin, host: env.HOST || '127.0.0.1', port: Number(env.PORT) || 3000 };
+  // Known assistants are accepted already; this adds the exact address of another one.
+  const returnTo = (env.ACD_RETURN_TO ?? '').split(',').map(x => x.trim()).filter(Boolean);
+  return { accessKey, returnTo, publicUrl: url.origin, host: env.HOST || '127.0.0.1', port: Number(env.PORT) || 3000 };
 }
+
+/** What we hand out could otherwise be used at home to try access keys, millions a second. */
+const slowKey = accessKey => scryptSync(accessKey, 'mcp-acd', 64, { N: 2 ** 15, maxmem: 64 * 1024 * 1024 });
+
+/** Failures of one address over ten minutes. */
+const counted = (map, from) => {
+  for (const [k, a] of map) if (a.since < now() - 600) map.delete(k);
+  return map.get(from) ?? map.set(from, { since: now(), n: 0 }).get(from);
+};
 
 /** Encrypts what is handed to the assistant and comes back later. Each use has its own label, so that a refresh token
  *  can never pass for an access token. */
@@ -64,8 +76,8 @@ label{display:block;font-size:14px;margin:18px 0 6px}input,button{width:100%;box
 button{margin-top:14px;border:0;background:light-dark(#16181d,#eceef1);color:light-dark(#fff,#16181d);font-weight:600;cursor:pointer}.bad{color:light-dark(#b3261e,#ff9d94)}b{overflow-wrap:anywhere}</style></head><body><main>${body}</main></body></html>`;
 
 /** The way in of a server that belongs to one firm: one access key, one ACD access, one folder. */
-const ownAccess = ({ accessKey }, acd, link) => ({
-  mayGoBackTo: () => true,
+const ownAccess = ({ accessKey, returnTo = [] }, acd, link) => ({
+  mayGoBackTo: uri => mayGoBackTo(uri) || returnTo.includes(uri),
   enter: async body => { if (!same(body.key?.trim() ?? '', accessKey)) throw new AcdError('This is not the access key.'); return {}; },
   active: () => true,
   direct: token => same(token, accessKey),
@@ -82,15 +94,15 @@ export function sender(ip = '') {
 }
 
 /** `createServer` makes one MCP server. `acd` is the firm's client; a hosted server gives `access` instead (hosted.js). */
-export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createServer }) {
-  const { sign, open, mac } = sealer(secret ?? accessKey), usedCodes = new Map(), attempts = new Map();
-  const door = access ?? ownAccess({ accessKey }, acd, path => `${publicUrl}/files/${sign('file', { name: basename(path) }, HOUR)}`);
+export function createHttpApp({ accessKey, secret, publicUrl, returnTo }, { acd, access, createServer }) {
+  const { sign, open, mac } = sealer(secret ?? slowKey(accessKey)), usedCodes = new Map(), attempts = new Map(), demos = new Map(), wrongKeys = new Map();
+  const door = access ?? ownAccess({ accessKey, returnTo }, acd, path => `${publicUrl}/files/${sign('file', { name: basename(path) }, HOUR)}`);
   const secretOf = (id, c) => (c.token_endpoint_auth_method === 'none' ? {} : { client_secret: mac(`secret ${id}`), client_secret_expires_at: 0 });
 
   const consent = (request, error, typed) => {
     const { client, redirect } = open('request', request) ?? {};
-    if (door.hosted) return hostedPages.signIn({ request, client, redirect, error, typed, demo: door.demo });
-    return page('Connect to ACD', `<h1>Connect ${esc(client)} to your ACD files</h1><p>It will be able to ${acd.canWrite ? 'read <b>and write</b>' : 'read'} the accounting this server opens, and what it reads is sent to its provider.</p><p>You will be sent back to <b>${esc(redirect)}</b>. Continue only if you have just started this yourself.</p>
+    if (door.hosted) return hostedPages.signIn({ request, client, redirect, error, typed, demo: door.demo, address: publicUrl });
+    return page('Connect to ACD', `<h1>Connect ${esc(client)} to your ACD files</h1><p>It will be able to ${acd.canWrite ? 'read <b>and write</b>' : 'read'} the accounting this server opens, and what it reads is sent to its provider.</p><p>You will be sent back to <b>${esc(redirect)}</b>. Continue only if you have just added <b>${esc(publicUrl)}</b> to your assistant yourself.</p>
 <form method="post" action="/approve"><input type="hidden" name="request" value="${esc(request)}"><label for="k">Access key</label><input id="k" name="key" type="password" autocomplete="off" required autofocus>${error ? `<p class="bad" role="alert">${esc(error)}</p>` : ''}<button>Connect</button></form>`);
   };
   const notice = (title, text) => (door.hosted ? hostedPages.notice(title, text) : page(title, `<h1>${esc(title)}</h1><p>${esc(text)}</p>`));
@@ -108,8 +120,10 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
     clientsStore: {
       registerClient: c => {
         const kept = { redirect_uris: c.redirect_uris.map(String), client_name: String(c.client_name ?? 'An assistant').slice(0, 80), token_endpoint_auth_method: c.token_endpoint_auth_method ?? 'client_secret_post', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] };
+        // VS Code names several addresses at once: the known ones are kept, the others dropped.
         const refused = kept.redirect_uris.find(u => !door.mayGoBackTo(u));
-        if (refused !== undefined || kept.redirect_uris.length > 10) {
+        kept.redirect_uris = kept.redirect_uris.filter(u => door.mayGoBackTo(u));
+        if (!kept.redirect_uris.length || kept.redirect_uris.length > 10) {
           // The host alone, to learn that an assistant changed its address.
           let host = 'an unreadable address';
           try { host = new URL(refused).host.slice(0, 120) || new URL(refused).protocol; } catch { /* kept as it is */ }
@@ -176,14 +190,13 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
   app.post('/approve', express.urlencoded({ extended: false, limit: '20kb' }), async (req, res) => {
     const body = req.body ?? {}, r = open('request', body.request);
     if (!r) return html(res, 400, door.hosted ? notice('Cette page a expiré', 'Relancez la connexion depuis votre assistant.') : notice('This page has expired', 'Start the connection again from your assistant.'));
-    for (const [ip, a] of attempts) if (a.since < now() - 600) attempts.delete(ip);
-    const from = sender(req.ip), mine = attempts.get(from) ?? { since: now(), n: 0 };
-    if (mine.n >= 10 && !(body.demo && door.demo)) return html(res, 429, consent(body.request, door.hosted ? 'Trop d’essais. Attendez dix minutes.' : 'Too many attempts. Wait ten minutes.', body));
-    attempts.set(from, mine);
+    // The demo needs no code, so nothing can be guessed there: it only has a much wider limit of its own.
+    const demo = Boolean(body.demo && door.demo), mine = counted(demo ? demos : attempts, sender(req.ip));
+    if (mine.n >= (demo ? 60 : 10)) return html(res, 429, consent(body.request, door.hosted ? 'Trop d’essais. Attendez dix minutes.' : 'Too many attempts. Wait ten minutes.', body));
     mine.n++;
     let grant;
     try { grant = await door.enter(body, r.redirectUri); } catch (e) { return html(res, 401, consent(body.request, e instanceof AcdError ? e.message : 'Error', body)); }
-    mine.n--; // a success is no failure, and does not wipe the failures before it either
+    if (!demo) mine.n--; // a success is no failure, and does not wipe the failures before it either
     door.entered?.(grant, r.client, req.ip);
     const to = new URL(r.redirectUri);
     to.searchParams.set('code', sign('code', { id: randomUUID(), clientId: r.clientId, redirectUri: r.redirectUri, challenge: r.challenge, grant }, 300));
@@ -194,7 +207,9 @@ export function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, c
 
   const signedIn = (req, res, next) => {
     const token = /^Bearer (.+)$/i.exec(req.headers.authorization ?? '')?.[1]?.trim() ?? req.headers['x-api-key'];
-    const grant = token && (door.direct?.(token) ? {} : open('access', token)?.grant);
+    let grant = token && open('access', token)?.grant;
+    // The access key itself, typed in the assistant: after a hundred wrong ones, this address has to sign in on the page.
+    if (token && !grant && door.direct) { const wrong = counted(wrongKeys, sender(req.ip)); if (wrong.n < 100 && door.direct(token)) grant = {}; else if (token.length < 100) wrong.n++; /* longer, it is one of our own tokens that ended */ }
     if (grant && door.active(grant)) { req.grant = grant; return next(); }
     res.status(401).set('www-authenticate', `Bearer ${token ? 'error="invalid_token", ' : ''}resource_metadata="${publicUrl}${described(doors.find(d => d === req.path.replace(/(.)\/+$/, '$1')) ?? '/')}"`).json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Sign in first' } });
   };

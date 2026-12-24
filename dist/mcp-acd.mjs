@@ -59033,15 +59033,15 @@ function limitIssues(schema) {
   function build() {
     const def = schema._zod.def;
     const item = def.type === "array" ? def.element : def.valueType;
-    const counted = clone(item);
-    counted._zod.run = (payload, ctx) => {
+    const counted2 = clone(item);
+    counted2._zod.run = (payload, ctx) => {
       if (count >= MAX_ISSUES)
         return payload;
       const result = item._zod.run(payload, ctx);
       count += result.issues.length;
       return result;
     };
-    return clone(schema, { ...def, [def.type === "array" ? "element" : "valueType"]: counted });
+    return clone(schema, { ...def, [def.type === "array" ? "element" : "valueType"]: counted2 });
   }
   schema._zod.run = (payload, ctx) => {
     const outer = count;
@@ -64803,12 +64803,16 @@ function readConfig(env = process.env) {
 function buildPath(operation, params = {}, query = {}) {
   const path = operation.slice(operation.indexOf(" ") + 1).replace(/\{(\w+)\}|[^{}]+/g, (part, name) => {
     if (!name) return encodeURI(part);
-    const v = String(params[name] ?? "");
-    if (!v || /^\.+$/.test(v)) throw new AcdError(`Missing or invalid path parameter: ${name}`);
+    const given = params[name], v = String(given ?? "");
+    if (!["string", "number"].includes(typeof given) || !v || v.length > 200 || /^\.+$|[/\\%?#;\p{Cc}]/u.test(v)) throw new AcdError(`Missing or invalid path parameter: ${name}`);
     return encodeURIComponent(v);
   });
   const q = new URLSearchParams();
-  for (const [k, v] of Object.entries(query)) for (const x of [v].flat()) if (x !== void 0 && x !== null) q.append(k, String(x));
+  for (const [k, v] of Object.entries(query)) for (const x of Array.isArray(v) ? v : [v]) {
+    if (x === void 0 || x === null) continue;
+    if (typeof x === "object") throw new AcdError(`"${k}" must be a plain value, or a list of plain values.`);
+    q.append(k, String(x));
+  }
   return path + (q.size ? `?${q}` : "");
 }
 var MOST = 12e5;
@@ -64831,7 +64835,7 @@ var quoted = (data) => {
   return m ? `Text sent by ACD: "${m}"` : "";
 };
 function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
-  let uuid3 = null, current = null, refused = null;
+  let uuid3 = null, current = null, opened = null, refused = null;
   const line = [];
   let busy = false;
   const next = async () => {
@@ -64919,7 +64923,7 @@ function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promis
     if (r.status === 200 && r.data?.UUID && !(typeof r.data.UUID === "string" && r.data.UUID.length <= 300)) throw silent();
     if (r.status !== 200 || !r.data?.UUID) throw refused = new AcdError(`ACD refuses this login or password. ${config2.again ?? "Fix them in the settings, then restart."}`);
     uuid3 = r.data.UUID;
-    current = null;
+    current = opened = null;
   }
   const mustName = (operation, dossier2) => {
     if (!config2.key && !dossier2 && !WHOLE_FIRM.test(operation)) throw new AcdError('Which client file? Give its code in "dossier", or look it up with list_client_files.');
@@ -64935,7 +64939,7 @@ function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promis
         if (!config2.key) {
           if (!uuid3) await logIn(task);
           if (dossier2 && dossier2 !== current) {
-            current = null;
+            current = opened = null;
             const s = await http("POST", "/v1/sessions/dossier", { body: dossier2, headers: { UUID: uuid3 }, retry: false, task, whole: true }).catch((e) => {
               uuid3 = null;
               if (task?.signal.aborted) throw e;
@@ -64956,11 +64960,18 @@ function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promis
               throw new AcdError("The ACD server is not working properly. Try again in a moment.");
             }
             if (s.status !== 200) throw new AcdError(`Client file "${dossier2}" was not found, or this access cannot see it.`);
-            if (mayOpen && s.data?.Code && !mayOpen(s.data.Code)) {
-              uuid3 = null;
-              throw new AcdError("The firm has closed this client file to assistants.");
-            }
+            opened = s.data?.Code ?? null;
             current = dossier2;
+          }
+          if (mayOpen && dossier2) {
+            opened ??= (await http("GET", "/v1/sessions/dossier", { headers: { UUID: uuid3 }, retry: true, task }).catch((e) => {
+              uuid3 = null;
+              throw e;
+            })).data?.Code ?? null;
+            if (!opened || !mayOpen(opened)) {
+              uuid3 = null;
+              throw new AcdError(opened ? "The firm has closed this client file to assistants." : "ACD does not say which client file it opened. Some are closed by the firm, so nothing was read.");
+            }
           }
         }
         const r = await http(method, path, { body, form, headers: config2.key ? { "X-API-KEY": config2.key } : { UUID: uuid3 }, retry: !known.write, raw, task }).catch((e) => {
@@ -64988,6 +64999,71 @@ function createClient(config2, { fetch: send = fetch, sleep = (ms) => new Promis
   };
   return { call, mustName, singleFile: Boolean(config2.key), canWrite: config2.write, folder: config2.folder, memo: {} };
 }
+
+// server/rules.js
+var sameCode = (code) => String(code ?? "").normalize("NFKC").replace(/[\s\p{C}]/gu, "").toUpperCase();
+var PAYROLL = / \/v\d\/Paie\//i;
+var DOCUMENTS = / \/v\d\/(ged|panieres)\//i;
+var LISTS = / \/v\d\/dossiers(\/filtrer)?$/;
+var SAFE = / \/v\d\/(compta\/|dossiers(\/|$)|exercices(\/|$)|utilisateurs$|sessions\/dossier$|cabinets$|collaborateurs$|activites$|formes_juridiques$|genres$|titres$|prestations$|relations\/types$|plannings\/feries\/)/;
+var closed = (what) => Object.assign(new AcdError(`The firm has closed ${what} to assistants. Do not look for it another way: say so, and that it can be read in ACD.`), { closed: true });
+var strings = (v, depth = 0) => {
+  if (typeof v === "string" || typeof v === "number") return [v];
+  if (!v || typeof v !== "object") return [];
+  if (depth > 8) throw new AcdError("This request is nested too deep.");
+  return Object.values(v).flatMap((x) => strings(x, depth + 1));
+};
+var filesNamed = (v, depth = 0) => {
+  if (!v || typeof v !== "object") return [];
+  if (depth > 8) throw new AcdError("This request is nested too deep.");
+  return Object.entries(v).flatMap(([k, x]) => /dossier/i.test(k) ? strings(x) : filesNamed(x, depth + 1));
+};
+var TOTAL = Symbol("total");
+var readRules = ({ blocked = [], payroll = true, documents = true } = {}) => ({ blocked: new Set(blocked.map(sameCode).filter(Boolean)), payroll, documents });
+function withRules(acd, rulesOf) {
+  const refusal = (operation) => {
+    const r = rulesOf();
+    if (!r.payroll && PAYROLL.test(operation)) return closed("the payroll files");
+    if (!r.documents && DOCUMENTS.test(operation)) return closed("the documents");
+    return r.blocked.size && !acd.singleFile && !SAFE.test(operation) ? closed("this part of ACD, because some client files are closed") : null;
+  };
+  let own2;
+  const call = async (operation, options = {}) => {
+    const no = refusal(operation), { blocked } = rulesOf();
+    if (no) throw no;
+    if (!blocked.size) return acd.call(operation, options);
+    const isClosed = (code) => blocked.has(sameCode(code));
+    if (acd.singleFile) {
+      own2 ??= sameCode((await acd.call("GET /v1/sessions/dossier", { task: options.task }))?.Code);
+      if (!own2 || blocked.has(own2)) throw closed("this client file");
+    }
+    const books = / \/v\d\/compta\//.test(operation), byName = filesNamed([options.query, options.body]);
+    const named = [options.dossier, ...books ? byName : strings([options.params, options.query, options.body])];
+    if (!LISTS.test(operation) && named.some(isClosed)) throw closed("this client file");
+    const inPath = operation !== "GET /v1/dossiers/{code}" && / \/v\d\/dossiers\//.test(operation) ? ["code", "codeDossier"].filter((name) => operation.includes(`{${name}}`)).map((name) => options.params?.[name]) : [];
+    if (!acd.singleFile && !LISTS.test(operation)) for (const code of /* @__PURE__ */ new Set([...inPath, ...byName.filter((x) => x !== "")])) {
+      const file2 = await acd.call("GET /v1/dossiers/{code}", { params: { code }, task: options.task });
+      if (!file2?.Code || isClosed(file2.Code)) throw closed("this client file");
+    }
+    const answer = await acd.call(operation, { ...options, mayOpen: (code) => !isClosed(code) });
+    if (!/ \/v\d\/dossiers/.test(operation)) return answer;
+    const about = (x) => [x?.Code, ...filesNamed(x)].some((c) => c && isClosed(c)), keep = (list) => list.filter((x) => !about(x));
+    if (Array.isArray(answer)) return keep(answer);
+    if (Array.isArray(answer?.Resultats)) {
+      const { Pagination, ...rest } = answer, seen = (Number(options.query?.offset) || 0) + answer.Resultats.length;
+      return { ...rest, Resultats: keep(answer.Resultats), more: seen < Pagination?.Total, [TOTAL]: Pagination?.Total };
+    }
+    if (about(answer) || operation === "GET /v1/dossiers/{code}" && !answer?.Code) throw closed("this client file");
+    return answer;
+  };
+  return { ...acd, call, allows: (operation) => Object.hasOwn(CATALOG, operation) && !refusal(operation) };
+}
+var rulesFromSettings = (env = process.env) => {
+  const words = (v) => v && !/^\$\{.*\}$/.test(v.trim()) ? v.split(/[,;]/).map((x) => x.trim()).filter(Boolean) : [], shut = words(env.ACD_CLOSED).map((x) => x.toLowerCase());
+  const wrong = shut.find((x) => !["payroll", "documents"].includes(x));
+  if (wrong) throw new AcdError(`ACD_CLOSED takes "payroll" and "documents", not "${wrong}".`);
+  return readRules({ blocked: words(env.ACD_BLOCKED), payroll: !shut.includes("payroll"), ...shut.includes("documents") ? { documents: false } : {} });
+};
 
 // server/accounting.js
 var Z = "Z".repeat(13);
@@ -65180,11 +65256,11 @@ function openItems(lines, invoiceSide) {
   return [...parties].map(([account2, ls]) => {
     let paid = -ls.filter((l) => amount(l) < 0).reduce((t, l) => t + amount(l), 0);
     const invoices = [];
-    for (const l of ls.filter((x) => amount(x) > 0).sort((x, y) => originalDate(x).localeCompare(originalDate(y)))) {
+    for (const { l, date: date6 } of ls.filter((x) => amount(x) > 0).map((l2) => ({ l: l2, date: originalDate(l2) })).sort((x, y) => x.date < y.date ? -1 : x.date > y.date ? 1 : 0)) {
       const used = Math.min(paid, amount(l));
       paid -= used;
       const left = round(amount(l) - used);
-      if (left > 0) invoices.push({ date: originalDate(l), piece: l.piece, label: l.label, amount: round(amount(l)), left, dueDate: l.dueDates[0] ?? null });
+      if (left > 0) invoices.push({ date: date6, piece: l.piece, label: l.label, amount: round(amount(l)), left, dueDate: l.dueDates[0] ?? null });
     }
     return { account: account2, name: ls[0].accountName, open: sum(invoices, (f) => f.left), advance: round(paid), invoices };
   });
@@ -65258,7 +65334,7 @@ async function clientFiles(acd, search = "", limit = 50) {
     for (let offset = 0; offset < 2e4; offset += 500) {
       const p = await acd.call("GET /v2/dossiers", { query: { limit: 500, offset } });
       all.push(...cards(p.Resultats));
-      if (offset + 500 >= p.Pagination.Total) break;
+      if (offset + 500 >= (p[TOTAL] ?? p.Pagination.Total)) break;
     }
   } catch {
     all = cards(await acd.call("GET /v1/dossiers") ?? []);
@@ -65271,52 +65347,6 @@ async function clientFiles(acd, search = "", limit = 50) {
   });
   return { total: seen.length, files: seen.slice(0, limit), ...seen.length > limit ? { note: `First ${limit} only: narrow the search.` } : {} };
 }
-
-// server/rules.js
-var sameCode = (code) => String(code ?? "").normalize("NFKC").replace(/[\s\p{C}]/gu, "").toUpperCase();
-var PAYROLL = / \/v\d\/Paie\//i;
-var DOCUMENTS = / \/v\d\/(ged|panieres)\//i;
-var LISTS = / \/v\d\/dossiers(\/filtrer)?$/;
-var SAFE = / \/v\d\/(compta\/|dossiers(\/|$)|exercices(\/|$)|utilisateurs$|sessions\/dossier$|cabinets$|collaborateurs$|activites$|formes_juridiques$|genres$|titres$|prestations$|relations\/types$|plannings\/feries\/)/;
-var closed = (what) => Object.assign(new AcdError(`The firm has closed ${what} to assistants. Do not look for it another way: say so, and that it can be read in ACD.`), { closed: true });
-var strings = (v, depth = 0) => typeof v === "string" || typeof v === "number" ? [v] : v && typeof v === "object" && depth < 4 ? Object.values(v).flatMap((x) => strings(x, depth + 1)) : [];
-var readRules = ({ blocked = [], payroll = true, documents = true } = {}) => ({ blocked: new Set(blocked.map(sameCode).filter(Boolean)), payroll, documents });
-function withRules(acd, rulesOf) {
-  const refusal = (operation) => {
-    const r = rulesOf();
-    if (!r.payroll && PAYROLL.test(operation)) return closed("the payroll files");
-    if (!r.documents && DOCUMENTS.test(operation)) return closed("the documents");
-    return r.blocked.size && !acd.singleFile && !SAFE.test(operation) ? closed("this part of ACD, because some client files are closed") : null;
-  };
-  let own2;
-  const call = async (operation, options = {}) => {
-    const no = refusal(operation), { blocked } = rulesOf();
-    if (no) throw no;
-    if (!blocked.size) return acd.call(operation, options);
-    const isClosed = (code) => blocked.has(sameCode(code));
-    if (acd.singleFile) {
-      own2 ??= sameCode((await acd.call("GET /v1/sessions/dossier", { task: options.task }))?.Code);
-      if (!own2 || blocked.has(own2)) throw closed("this client file");
-    }
-    const books = / \/v\d\/compta\//.test(operation), byName = Object.entries(options.query ?? {}).filter(([k]) => /dossier/i.test(k)).map(([, v]) => v);
-    const named = [options.dossier, ...books ? strings(byName) : strings([options.params, options.query, options.body])];
-    if (!LISTS.test(operation) && named.some(isClosed)) throw closed("this client file");
-    const answer = await acd.call(operation, { ...options, mayOpen: (code) => !isClosed(code) });
-    if (!/ \/v\d\/dossiers/.test(operation)) return answer;
-    const about = (x) => [x?.Code, x?.CodeDossier].some((c) => c && isClosed(c)), keep = (list) => list.filter((x) => !about(x));
-    if (Array.isArray(answer)) return keep(answer);
-    if (Array.isArray(answer?.Resultats)) return { ...answer, Resultats: keep(answer.Resultats) };
-    if (about(answer)) throw closed("this client file");
-    return answer;
-  };
-  return { ...acd, call, allows: (operation) => Object.hasOwn(CATALOG, operation) && !refusal(operation) };
-}
-var rulesFromSettings = (env = process.env) => {
-  const words = (v) => v && !/^\$\{.*\}$/.test(v.trim()) ? v.split(/[,;]/).map((x) => x.trim()).filter(Boolean) : [], shut = words(env.ACD_CLOSED).map((x) => x.toLowerCase());
-  const wrong = shut.find((x) => !["payroll", "documents"].includes(x));
-  if (wrong) throw new AcdError(`ACD_CLOSED takes "payroll" and "documents", not "${wrong}".`);
-  return readRules({ blocked: words(env.ACD_BLOCKED), payroll: !shut.includes("payroll"), ...shut.includes("documents") ? { documents: false } : {} });
-};
 
 // server/analysis.js
 var lighten = (operation, data) => {
@@ -65582,6 +65612,10 @@ async function scan(source, { search, offset = 0, count = 10 }) {
 import { appendFile, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 var MAX = 25 * 1024 * 1024;
+var fileName = (name) => {
+  const s = String(name).replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, "_"), ext = /\.[a-z0-9]{1,5}$/i.exec(s)?.[0] ?? "";
+  return (s.slice(0, s.length - ext.length).slice(0, 110) + ext).toWellFormed();
+};
 async function root(folder) {
   if (!folder) throw new AcdError("No exchange folder: choose one in the settings (ACD_FOLDER), then restart.");
   await mkdir(folder, { recursive: true });
@@ -65602,7 +65636,7 @@ async function readShared(folder, name) {
   return readFile(path);
 }
 async function saveShared(folder, name, bytes) {
-  const dir = await root(folder), clean2 = basename(String(name)).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/^\.+/, "").slice(0, 120) || "document";
+  const dir = await root(folder), clean2 = fileName(basename(String(name))).replace(/^\.+/, "").replace(/^(con|prn|aux|nul|com\d|lpt\d)(?=\.|$)/i, "_$1") || "document";
   const ext = extname(clean2), stem = clean2.slice(0, clean2.length - ext.length);
   for (let i = 0; i < 1e3; i++) {
     const path = join(dir, i ? `${stem} (${i})${ext}` : clean2);
@@ -65751,7 +65785,11 @@ function readFirms(file2) {
     }
     return firms;
   };
-  return { byCode: (code) => list().find((f) => f.code === codeHash(code)), active: (id, url2, ai) => list().some((f) => f.id === id && !over(f) && (url2 === void 0 || maySee(f, url2)) && mayUse(f, ai)), brand: (id) => list().find((f) => f.id === id)?.brand, rules: (id) => rulesOfFirm(list().find((f) => f.id === id)) };
+  return { byCode: (code) => list().find((f) => f.code === codeHash(code)), active: (id, url2, ai, at = 0) => list().some((f) => f.id === id && !over(f) && at >= (f.from ?? 0) && (url2 === void 0 || maySee(f, url2)) && mayUse(f, ai)), brand: (id) => list().find((f) => f.id === id)?.brand, rules: (id) => {
+    const f = list().find((x) => x.id === id);
+    if (!f || over(f)) throw new AcdError("This access has been closed.");
+    return rulesOfFirm(f);
+  } };
 }
 var BACK = [
   /^https:\/\/claude\.(ai|com)\/api\/mcp\/auth_callback$/,
@@ -65790,17 +65828,21 @@ function readHostedConfig(env = process.env) {
   return { secret, publicUrl: url2.origin, firms: readFirms(env.ACD_FIRMS), demo: env.ACD_DEMO_URL || "", host: env.HOST || "127.0.0.1", port: Number(env.PORT) || 3e3 };
 }
 var inFrench = (m) => /must include the connection|address is not valid|must start with https/.test(m) ? "Cette adresse n\u2019est pas compl\xE8te. Ouvrez votre ACD dans le navigateur et copiez toute l\u2019adresse de la page, par exemple https://isuite.votre-cabinet.fr/cnx1225" : /No access given/.test(m) ? "Il manque l\u2019identifiant ou son mot de passe. Si vous avez une cl\xE9 API, choisissez \xAB Un seul dossier \xBB et collez-la dans le champ \xAB Cl\xE9 API \xBB." : /No key given/.test(m) ? "Il manque la cl\xE9 API." : /refuses this API key|does not open this operation/.test(m) ? "ACD refuse cette cl\xE9 API. Copiez-la en entier, ou cr\xE9ez-en une autre." : /has closed/.test(m) ? "Votre cabinet a ferm\xE9 ce dossier \xE0 l\u2019IA." : /refuses this login/.test(m) ? "ACD refuse cet identifiant ou ce mot de passe. Attention, ACD bloque l\u2019utilisateur dix minutes apr\xE8s cinq erreurs." : /No ACD API/.test(m) ? "Un serveur r\xE9pond \xE0 cette adresse, mais pas votre ACD. Apr\xE8s le nom du serveur doit venir votre r\xE9f\xE9rence de connexion, par exemple https://isuite.votre-cabinet.fr/cnx1225" : /check the rights/.test(m) ? "ACD accepte cet utilisateur, mais ne lui ouvre aucun dossier. V\xE9rifiez ses droits dans Gestion des Acc\xE8s API." : /certificate/.test(m) ? "Le certificat de s\xE9curit\xE9 de votre serveur ACD est incomplet ou p\xE9rim\xE9. Transmettez ce message \xE0 votre informaticien." : /not working properly|busy/.test(m) ? "Votre ACD met trop de temps \xE0 r\xE9pondre ou est surcharg\xE9. R\xE9essayez dans quelques minutes." : "ACD ne r\xE9pond pas \xE0 cette adresse. V\xE9rifiez-la, et que votre ACD s\u2019ouvre bien depuis l\u2019ext\xE9rieur du cabinet.";
-var fileName = (name) => {
-  const s = String(name).replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, "_"), ext = /\.[a-z0-9]{1,5}$/i.exec(s)?.[0] ?? "";
-  return (s.slice(0, s.length - ext.length).slice(0, 110) + ext).toWellFormed();
-};
 function hostedAccess({ firms, demo }, { send = publicFetch, patience = 25e3, deadline = 18e4, queue = 3e4, log = console.log } = {}) {
   const DEMO = { firm: "demo", url: demo, user: "demo", password: "demo" };
-  const active = (id, url2, ai) => id === "demo" ? Boolean(demo) && (url2 === void 0 || url2 === demo) : firms.active(id, url2, ai);
-  const connect = (grant) => withRules(createClient({ ...readConfig(settings(grant)), write: false, folder: "", again: "Tell the user to disconnect ACD in this assistant\u2019s connectors, then connect it again with the current access." }, { fetch: send }), () => firms.rules?.(grant.firm) ?? readRules({ payroll: false }));
+  const active = (id, url2, ai, at) => id === "demo" ? Boolean(demo) && (url2 === void 0 || url2 === demo) : firms.active(id, url2, ai, at);
+  const connect = (grant, live = grant) => withRules(createClient({ ...readConfig(settings(grant)), write: false, folder: "", again: "Tell the user to disconnect ACD in this assistant\u2019s connectors, then connect it again with the current access." }, { fetch: send }), () => {
+    if (!active(grant.firm, grant.url, grant.ai, live.at)) throw new AcdError("This access has been closed.");
+    return rulesNow(grant.firm);
+  });
+  const rulesNow = (firm) => firm !== "demo" && firms.rules?.(firm) || readRules({ payroll: false });
+  const rulesMark = (firm) => {
+    const r = rulesNow(firm);
+    return JSON.stringify([[...r.blocked], r.payroll, r.documents]);
+  };
   const say = (firm, event) => log(`firm=${firm} ${event}`);
   const idOf = (g) => sha(JSON.stringify([g.firm, g.ai, g.url, g.key, g.user, g.password]));
-  const clients = /* @__PURE__ */ new Map(), files = /* @__PURE__ */ new Map(), calls = /* @__PURE__ */ new Map(), inside = /* @__PURE__ */ new Map(), used = /* @__PURE__ */ new Map(), readFor = /* @__PURE__ */ new Map(), waiting = /* @__PURE__ */ new Map();
+  const clients = /* @__PURE__ */ new Map(), files = /* @__PURE__ */ new Map(), calls = /* @__PURE__ */ new Map(), inside = /* @__PURE__ */ new Map(), used = /* @__PURE__ */ new Map(), readFor = /* @__PURE__ */ new Map(), heldFor = /* @__PURE__ */ new Map(), waiting = /* @__PURE__ */ new Map();
   let hour = Math.floor(Date.now() / (60 * MINUTE));
   let everyone = 0, read = 0, held = 0;
   const task = (firm, time3 = deadline) => {
@@ -65829,8 +65871,9 @@ function hostedAccess({ firms, demo }, { send = publicFetch, patience = 25e3, de
         if (ended) throw new AcdError("This question was stopped.");
         weight += values;
         held += values;
-        if (weight > 5e6) throw new AcdError("This reads too much at once. Ask for one client file, or a shorter period.");
-        if (held > 7e6) throw new AcdError("The server is busy. Try again in a moment.");
+        heldFor.set(firm, (heldFor.get(firm) ?? 0) + values);
+        if (weight > 45e5) throw new AcdError("This reads too much at once. Ask for one client file, or a shorter period.");
+        if (held > 7e6 || heldFor.get(firm) > (firm === "demo" ? 25e5 : 55e5)) throw new AcdError("The server is busy. Try again in a moment.");
       },
       end() {
         if (ended) return;
@@ -65841,6 +65884,7 @@ function hostedAccess({ firms, demo }, { send = publicFetch, patience = 25e3, de
         read -= mine;
         held -= weight;
         less(readFor, firm, mine);
+        less(heldFor, firm, weight);
         less(inside, firm, 1);
       }
     };
@@ -65893,7 +65937,7 @@ function hostedAccess({ firms, demo }, { send = publicFetch, patience = 25e3, de
       const ai = aiOf(back);
       if (!mayUse(firm, ai)) throw new AcdError(`Votre cabinet n\u2019a pas autoris\xE9 ${AIS[ai]}. Il accepte seulement : ${firm.only.map((x) => AIS[x]).join(", ")}.`);
       const text2 = (k) => String(body[k] ?? "").trim().slice(0, 500), byKey = body.way !== "user";
-      const grant = { firm: firm.id, ai, url: (/https?:\/\/[^\s<>"«»]+/i.exec(text2("url"))?.[0] ?? text2("url")).replace(/^http:/i, "https:"), ...byKey ? { key: text2("key") } : { user: text2("user"), password: String(body.password ?? "").slice(0, 500) } };
+      const grant = { firm: firm.id, at: Date.now(), ai, url: (/https?:\/\/[^\s<>"«»]+/i.exec(text2("url"))?.[0] ?? text2("url")).replace(/^http:/i, "https:"), ...byKey ? { key: text2("key") } : { user: text2("user"), password: String(body.password ?? "").slice(0, 500) } };
       if (!maySee(firm, grant.url) && placeOf(grant.url)) throw new AcdError("Ce code est r\xE9serv\xE9 \xE0 l\u2019adresse ACD de votre cabinet. V\xE9rifiez l\u2019adresse, ou \xE9crivez-nous si elle a chang\xE9.");
       const t = tooOften(firm.id) ? null : task(firm.id, patience);
       if (!t) throw new AcdError("Trop de demandes en m\xEAme temps. R\xE9essayez dans un instant.");
@@ -65912,7 +65956,7 @@ function hostedAccess({ firms, demo }, { send = publicFetch, patience = 25e3, de
       clients.delete(idOf(grant));
       return grant;
     },
-    active: (grant) => Boolean(grant?.firm) && active(grant.firm, grant.url, grant.ai),
+    active: (grant) => Boolean(grant?.firm) && active(grant.firm, grant.url, grant.ai, grant.at),
     /** One line in the technical log when a firm connects: which one, from which assistant and address. No books in it. */
     entered: (grant, client, ip) => say(grant.firm, `connected with="${String(client).replace(/[^\p{L}\p{N} .()-]/gu, "").slice(0, 40)}" access=${grant.key ? "key" : "user"} ip=${ip}`),
     /** One client per access, kept while it is used, so that its calls to ACD still leave one at a time. */
@@ -65921,8 +65965,8 @@ function hostedAccess({ firms, demo }, { send = publicFetch, patience = 25e3, de
       let c = clients.get(id);
       if (!c) {
         if (clients.size >= 500) clients.delete(clients.keys().next().value);
-        const acd = connect(grant);
-        clients.set(id, c = { acd: { ...acd, readOnly: true, get firm() {
+        const live = { at: grant.at }, acd = connect(grant, live);
+        clients.set(id, c = { live, acd: { ...acd, readOnly: true, get firm() {
           return firms.brand?.(grant.firm);
         }, keepFile: (name, bytes) => {
           drop();
@@ -65934,11 +65978,12 @@ function hostedAccess({ firms, demo }, { send = publicFetch, patience = 25e3, de
           }
           if (own2 > 30 * MB || total > 80 * MB) throw new AcdError("Too many files are waiting to be downloaded. Try again in a few minutes.");
           const key = randomBytes(24).toString("base64url");
-          files.set(key, { firm: grant.firm, ai: grant.ai, url: grant.url, name: fileName(name), bytes, size, until: Date.now() + 15 * MINUTE });
+          files.set(key, { firm: grant.firm, at: live.at, rules: rulesMark(grant.firm), ai: grant.ai, url: grant.url, name: fileName(name), bytes, size, until: Date.now() + 15 * MINUTE });
           return { download: `${publicUrl}/files/${key}`, linkWorksFor: "15 minutes" };
         } } });
       }
       c.used = Date.now();
+      if (grant.at > (c.live.at ?? 0)) c.live.at = grant.at;
       return t ? within(c.acd, t) : c.acd;
     },
     task: (grant, gone) => placeFor(grant.firm, gone),
@@ -65949,14 +65994,14 @@ function hostedAccess({ firms, demo }, { send = publicFetch, patience = 25e3, de
     },
     file: async (key) => {
       const f = files.get(key);
-      if (!f || f.until < Date.now() || !active(f.firm, f.url, f.ai)) throw new AcdError("expired");
+      if (!f || f.until < Date.now() || !active(f.firm, f.url, f.ai, f.at) || f.rules !== rulesMark(f.firm)) throw new AcdError("expired");
       return f;
     }
   };
 }
 
 // server/http.js
-import { createCipheriv, createDecipheriv, createHash as createHash3, createHmac, hkdfSync, randomBytes as randomBytes2, randomUUID, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash as createHash3, createHmac, hkdfSync, randomBytes as randomBytes2, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { basename as basename2 } from "node:path";
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/server/auth/errors.js
@@ -69883,7 +69928,7 @@ var ICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox
 var page = (title, body) => `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc2(title)} | Connecteur ACD</title><link rel="icon" href="${ICON}"><style>${STYLE}</style></head><body>
 <header class="top"><div class="l"><a class="nom" href="/" target="_blank" rel="noopener">Connecteur <span>ACD</span></a><nav aria-label="Pages"><a class="masque" href="/" target="_blank" rel="noopener">Mode d\u2019emploi</a><a href="/confidentialite" target="_blank" rel="noopener">Vos donn\xE9es</a></nav></div></header>
 <main>${french(body)}</main><footer class="bas"><div class="l"><span>Service ind\xE9pendant, sans lien avec la soci\xE9t\xE9 ACD.</span><a href="${CONTACT}" target="_blank" rel="noopener">Pr\xE9sentation et tarif</a><a href="https://github.com/maxencelobry/mcp-acd" target="_blank" rel="noopener">Code public</a></div></footer></body></html>`;
-var signIn = ({ request, client, redirect: redirect2, error: error62, typed = {}, demo }) => {
+var signIn = ({ request, client, redirect: redirect2, error: error62, typed = {}, demo, address = "" }) => {
   const user = typed.way !== "key", local = /^(localhost|127\.|\[::1\])/.test(redirect2 ?? "");
   const trial = demo ? `<form class="essai${error62 ? "" : " haut"}" method="post" action="/approve"><input type="hidden" name="request" value="${esc2(request)}"><div><b>Pas encore de code ?</b>Essayez sur un cabinet invent\xE9.</div><button class="b" name="demo" value="1">Ouvrir la d\xE9mo</button></form>` : "";
   return page("Connecter votre ACD", `<div class="l duo axe in"><div><h1>Connecter ${esc2(client)} \xE0 votre ACD</h1><p class="intro">\xC0 remplir une seule fois. Ensuite, vous posez vos questions dans votre IA.</p>
@@ -69894,7 +69939,7 @@ var signIn = ({ request, client, redirect: redirect2, error: error62, typed = {}
 <fieldset><legend>Ce que vous voulez ouvrir</legend><div class="choix"><label class="w"><input type="radio" name="way" value="user" id="w-user"${user ? " checked" : ""}><span>Tout votre ACD<small>avec un utilisateur API</small></span></label><label class="w"><input type="radio" name="way" value="key"${user ? "" : " checked"}><span>Un seul dossier<small>avec une cl\xE9 API</small></span></label></div><p class="h u">Vous n\u2019avez qu\u2019une cl\xE9 API ? Choisissez \xAB Un seul dossier \xBB.</p></fieldset>
 <div class="f k"><label for="key">Cl\xE9 API</label><input id="key" name="key" type="password" autocomplete="off" aria-describedby="key-h"><p class="h" id="key-h">Dans le portail client d\u2019ACD : ic\xF4ne du profil, puis \xAB Mes cl\xE9s API \xBB. <a href="/guide#cle" target="_blank" rel="noopener">Voir le guide</a></p></div>
 <div class="u"><div class="f"><label for="user">Identifiant de l\u2019utilisateur API</label><input id="user" name="user" type="text" value="${esc2(typed.user)}" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="user-h"><p class="h" id="user-h">Un compte que votre cabinet cr\xE9e dans ACD : Administration, Outils i-Suite Expert, Gestion des Acc\xE8s API. Il ne voit que les dossiers que vous lui ouvrez. <a href="/guide" target="_blank" rel="noopener">Comment le cr\xE9er</a></p></div><div class="f"><label for="password">Son mot de passe</label><input id="password" name="password" type="password" autocomplete="new-password"></div></div>
-<button class="b">Connecter</button><p class="retour">Vous reviendrez ensuite sur ${local ? "l\u2019application de votre ordinateur" : `<b>${esc2(redirect2)}</b>`}. Si vous n\u2019avez pas lanc\xE9 cette connexion vous-m\xEAme, fermez cette page.</p><p class="retour" style="margin-top:8px">En vous connectant, vous acceptez les <a href="/confidentialite" target="_blank" rel="noopener">conditions sur les donn\xE9es</a>.</p></div></form>${error62 ? trial : ""}</div></div>`);
+<button class="b">Connecter</button><p class="retour">Vous reviendrez ensuite sur ${local ? "l\u2019application de votre ordinateur" : `<b>${esc2(redirect2)}</b>`}. Continuez seulement si vous venez d\u2019ajouter vous-m\xEAme <b>${esc2(address.replace("https://", ""))}</b> dans votre IA. Sinon, fermez cette page.</p><p class="retour" style="margin-top:8px">En vous connectant, vous acceptez les <a href="/confidentialite" target="_blank" rel="noopener">conditions sur les donn\xE9es</a>.</p></div></form>${error62 ? trial : ""}</div></div>`);
 };
 var row = (title, body) => `<section class="duo"><h2>${title}</h2><div>${body}</div></section>`;
 var steps = (...list) => `<ol class="pas">${list.map((s) => `<li>${s}</li>`).join("")}</ol>`;
@@ -69936,9 +69981,9 @@ var privacy = () => page("Vos donn\xE9es", `<div class="l"><div class="in" style
 ${row("Qui fait quoi", `<p>Votre cabinet d\xE9cide des dossiers \xE0 ouvrir et des questions \xE0 poser. Maxence Lobry EI (SIRET 942 130 162 00020, 2 square Chardin, 78150 Le Chesnay-Rocquencourt) fait fonctionner le connecteur pour lui, et seulement pour cela.</p>`)}
 ${row("Ce qui passe par le connecteur", `<p>Les donn\xE9es comptables que l\u2019IA demande pour vous r\xE9pondre : comptes, \xE9critures, factures, noms de clients, de fournisseurs ou de salari\xE9s. L\u2019acc\xE8s est en lecture seule. Le connecteur ne masque pas les noms : ils figurent aussi dans les libell\xE9s, o\xF9 un masquage laisserait passer des oublis.</p>`)}
 ${row("Ce qui est conserv\xE9", `<ul><li>Aucune donn\xE9e comptable n\u2019est \xE9crite sur le disque du serveur.</li><li>Votre cl\xE9 ou votre mot de passe ACD voyage chiffr\xE9 dans la connexion de votre IA. Le serveur le garde en m\xE9moire tant qu\u2019il sert, puis une vingtaine de minutes.</li><li>Un rapport ou un FEC \xE0 t\xE9l\xE9charger reste en m\xE9moire quinze minutes.</li><li>Le journal technique garde quatorze jours l\u2019heure et l\u2019adresse IP des appels, le cabinet qui s\u2019est connect\xE9, l\u2019IA utilis\xE9e et le nombre d\u2019appels. Il ne contient aucune donn\xE9e comptable ni aucune question.</li></ul>`)}
-${row("Ce que votre cabinet peut fermer", `<p>Ces r\xE9glages se font sur simple demande du cabinet et comptent d\xE8s la question suivante. Ils ne changent pas ce qui a d\xE9j\xE0 \xE9t\xE9 lu.</p><ul><li><b>Un dossier.</b> L\u2019IA ne peut ni l\u2019ouvrir, ni le voir dans la liste. Avec un utilisateur API, les documents, la paie, les missions, les contacts et les factures d\u2019honoraires se ferment aussi, car ACD n\u2019y dit pas toujours \xE0 quel dossier ils appartiennent.</li><li><b>Une IA.</b> Le cabinet choisit parmi Claude, ChatGPT, Mistral et Copilot. Les autres ne peuvent pas se connecter, et celles qui l\u2019\xE9taient sont coup\xE9es. Un logiciel install\xE9 sur un ordinateur s\u2019autorise \xE0 part, sans que l\u2019on puisse savoir lequel c\u2019est.</li><li><b>Les fichiers de paie.</b> Ils sont ferm\xE9s au d\xE9part. Les salaires pass\xE9s en \xE9critures restent lisibles dans les dossiers ouverts.</li><li><b>Les documents.</b> Ils peuvent \xEAtre ferm\xE9s pour tout le cabinet.</li></ul>`)}
+${row("Ce que votre cabinet peut fermer", `<p>Ces r\xE9glages se font sur simple demande du cabinet et comptent d\xE8s la question suivante. Ils ne changent pas ce qui a d\xE9j\xE0 \xE9t\xE9 lu.</p><ul><li><b>Un dossier.</b> L\u2019IA ne peut ni l\u2019ouvrir, ni le voir dans la liste. Avec un utilisateur API, les documents, la paie, les missions, les contacts et les factures d\u2019honoraires se ferment aussi, car ACD n\u2019y dit pas toujours \xE0 quel dossier ils appartiennent.</li><li><b>Une IA.</b> Le cabinet choisit parmi Claude, ChatGPT, Mistral et Copilot. Les autres ne peuvent pas se connecter, et celles qui l\u2019\xE9taient sont coup\xE9es. Un logiciel install\xE9 sur un ordinateur s\u2019autorise \xE0 part, sans que l\u2019on puisse savoir lequel c\u2019est.</li><li><b>Les fichiers de paie.</b> Ils sont ferm\xE9s au d\xE9part. Les salaires pass\xE9s en \xE9critures restent lisibles dans les dossiers ouverts. Un bulletin de paie rang\xE9 dans les documents s\u2019ouvre comme un document : pour l\u2019\xE9viter, fermez aussi les documents.</li><li><b>Les documents.</b> Ils peuvent \xEAtre ferm\xE9s pour tout le cabinet.</li></ul>`)}
 ${row("Qui d\u2019autre voit ces donn\xE9es", `<p>L\u2019\xE9diteur de l\u2019IA que vous avez choisie (Anthropic, OpenAI, Mistral ou Microsoft) re\xE7oit ce qu\u2019elle lit, selon votre contrat avec lui. V\xE9rifiez-le au regard du secret professionnel avant d\u2019ouvrir un vrai dossier. Le serveur est lou\xE9 chez OVH, \xE0 Gravelines, en France. Aucun autre prestataire n\u2019intervient, et vous serez pr\xE9venu avant tout changement.</p>`)}
-${row("S\xE9curit\xE9", `<p>Les \xE9changes sont chiffr\xE9s sur tout le trajet, de votre IA au serveur et du serveur \xE0 votre ACD. Chaque cabinet a son code, qui peut \xEAtre coup\xE9 \xE0 tout moment. En cas d\u2019incident touchant vos donn\xE9es, vous \xEAtes pr\xE9venu dans les 48 heures.</p>`)}
+${row("S\xE9curit\xE9", `<p>Les \xE9changes sont chiffr\xE9s sur tout le trajet, de votre IA au serveur et du serveur \xE0 votre ACD. Chaque cabinet a son code, qui peut \xEAtre coup\xE9 \xE0 tout moment. Si un ordinateur est perdu ou si quelqu\u2019un quitte le cabinet, demandez un nouveau code : toutes les connexions en cours s\u2019arr\xEAtent aussit\xF4t. En cas d\u2019incident touchant vos donn\xE9es, vous \xEAtes pr\xE9venu dans les 48 heures.</p>`)}
 ${row("Vos droits et la fin du service", `<p>Toutes les informations n\xE9cessaires pour contr\xF4ler ces engagements vous sont donn\xE9es sur demande, et le code du connecteur est <a href="https://github.com/maxencelobry/mcp-acd">public</a>. Si une personne exerce ses droits, vous recevez l\u2019aide utile pour lui r\xE9pondre. Pour arr\xEAter, supprimez la cl\xE9 dans ACD et demandez la coupure du code : il ne reste alors que le journal technique, effac\xE9 apr\xE8s quatorze jours.</p>`)}
 ${row("Limites", `<p>L\u2019IA peut se tromper. Ses r\xE9ponses sont des pistes que le cabinet v\xE9rifie, et ne remplacent pas son travail. Service ind\xE9pendant, sans lien avec la soci\xE9t\xE9 ACD.</p>`)}
 ${row("Une question", `<p><a href="mailto:maxencelobryz@gmail.com">maxencelobryz@gmail.com</a></p>`)}</div>`);
@@ -69959,8 +70004,14 @@ function readHttpConfig(env = process.env) {
     throw new AcdError("ACD_PUBLIC_URL is missing: the https address people reach this server at, for example https://acd.your-firm.fr");
   }
   if (url2.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(url2.hostname)) throw new AcdError("ACD_PUBLIC_URL must start with https://");
-  return { accessKey, publicUrl: url2.origin, host: env.HOST || "127.0.0.1", port: Number(env.PORT) || 3e3 };
+  const returnTo = (env.ACD_RETURN_TO ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  return { accessKey, returnTo, publicUrl: url2.origin, host: env.HOST || "127.0.0.1", port: Number(env.PORT) || 3e3 };
 }
+var slowKey = (accessKey) => scryptSync(accessKey, "mcp-acd", 64, { N: 2 ** 15, maxmem: 64 * 1024 * 1024 });
+var counted = (map2, from) => {
+  for (const [k, a] of map2) if (a.since < now() - 600) map2.delete(k);
+  return map2.get(from) ?? map2.set(from, { since: now(), n: 0 }).get(from);
+};
 function sealer(secret) {
   const key = Buffer.from(hkdfSync("sha256", secret, "mcp-acd", "seal", 32)), macKey = Buffer.from(hkdfSync("sha256", secret, "mcp-acd", "mac", 32));
   return {
@@ -69988,8 +70039,8 @@ var page2 = (title, body) => `<!doctype html><html lang="en"><head><meta charset
 main{width:min(420px,calc(100vw - 32px));box-sizing:border-box;background:light-dark(#fff,#1b1e22);border:1px solid light-dark(#dfe2e7,#2d3238);border-radius:14px;padding:28px}h1{font-size:21px;margin:0 0 12px}p{margin:0 0 14px}
 label{display:block;font-size:14px;margin:18px 0 6px}input,button{width:100%;box-sizing:border-box;font:inherit;padding:11px 12px;border-radius:8px}input{border:1px solid light-dark(#b9bfc9,#4a515a);background:transparent;color:inherit}
 button{margin-top:14px;border:0;background:light-dark(#16181d,#eceef1);color:light-dark(#fff,#16181d);font-weight:600;cursor:pointer}.bad{color:light-dark(#b3261e,#ff9d94)}b{overflow-wrap:anywhere}</style></head><body><main>${body}</main></body></html>`;
-var ownAccess = ({ accessKey }, acd, link) => ({
-  mayGoBackTo: () => true,
+var ownAccess = ({ accessKey, returnTo = [] }, acd, link) => ({
+  mayGoBackTo: (uri) => mayGoBackTo(uri) || returnTo.includes(uri),
   enter: async (body) => {
     if (!same(body.key?.trim() ?? "", accessKey)) throw new AcdError("This is not the access key.");
     return {};
@@ -70005,14 +70056,14 @@ function sender(ip = "") {
   const [a, b] = ip.split("::").map((x) => x ? x.split(":") : []), all = b ? [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill("0"), ...b] : a;
   return all.slice(0, 4).map((x) => parseInt(x, 16).toString(16)).join(":");
 }
-function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createServer: createServer3 }) {
-  const { sign, open: open2, mac: mac3 } = sealer(secret ?? accessKey), usedCodes = /* @__PURE__ */ new Map(), attempts = /* @__PURE__ */ new Map();
-  const door = access ?? ownAccess({ accessKey }, acd, (path) => `${publicUrl}/files/${sign("file", { name: basename2(path) }, HOUR2)}`);
+function createHttpApp({ accessKey, secret, publicUrl, returnTo }, { acd, access, createServer: createServer3 }) {
+  const { sign, open: open2, mac: mac3 } = sealer(secret ?? slowKey(accessKey)), usedCodes = /* @__PURE__ */ new Map(), attempts = /* @__PURE__ */ new Map(), demos = /* @__PURE__ */ new Map(), wrongKeys = /* @__PURE__ */ new Map();
+  const door = access ?? ownAccess({ accessKey, returnTo }, acd, (path) => `${publicUrl}/files/${sign("file", { name: basename2(path) }, HOUR2)}`);
   const secretOf = (id, c) => c.token_endpoint_auth_method === "none" ? {} : { client_secret: mac3(`secret ${id}`), client_secret_expires_at: 0 };
   const consent = (request, error62, typed) => {
     const { client, redirect: redirect2 } = open2("request", request) ?? {};
-    if (door.hosted) return hostedPages.signIn({ request, client, redirect: redirect2, error: error62, typed, demo: door.demo });
-    return page2("Connect to ACD", `<h1>Connect ${esc3(client)} to your ACD files</h1><p>It will be able to ${acd.canWrite ? "read <b>and write</b>" : "read"} the accounting this server opens, and what it reads is sent to its provider.</p><p>You will be sent back to <b>${esc3(redirect2)}</b>. Continue only if you have just started this yourself.</p>
+    if (door.hosted) return hostedPages.signIn({ request, client, redirect: redirect2, error: error62, typed, demo: door.demo, address: publicUrl });
+    return page2("Connect to ACD", `<h1>Connect ${esc3(client)} to your ACD files</h1><p>It will be able to ${acd.canWrite ? "read <b>and write</b>" : "read"} the accounting this server opens, and what it reads is sent to its provider.</p><p>You will be sent back to <b>${esc3(redirect2)}</b>. Continue only if you have just added <b>${esc3(publicUrl)}</b> to your assistant yourself.</p>
 <form method="post" action="/approve"><input type="hidden" name="request" value="${esc3(request)}"><label for="k">Access key</label><input id="k" name="key" type="password" autocomplete="off" required autofocus>${error62 ? `<p class="bad" role="alert">${esc3(error62)}</p>` : ""}<button>Connect</button></form>`);
   };
   const notice = (title, text2) => door.hosted ? hostedPages.notice(title, text2) : page2(title, `<h1>${esc3(title)}</h1><p>${esc3(text2)}</p>`);
@@ -70032,7 +70083,8 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
       registerClient: (c) => {
         const kept = { redirect_uris: c.redirect_uris.map(String), client_name: String(c.client_name ?? "An assistant").slice(0, 80), token_endpoint_auth_method: c.token_endpoint_auth_method ?? "client_secret_post", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] };
         const refused = kept.redirect_uris.find((u) => !door.mayGoBackTo(u));
-        if (refused !== void 0 || kept.redirect_uris.length > 10) {
+        kept.redirect_uris = kept.redirect_uris.filter((u) => door.mayGoBackTo(u));
+        if (!kept.redirect_uris.length || kept.redirect_uris.length > 10) {
           let host = "an unreadable address";
           try {
             host = new URL(refused).host.slice(0, 120) || new URL(refused).protocol;
@@ -70112,10 +70164,8 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
   app.post("/approve", import_express4.default.urlencoded({ extended: false, limit: "20kb" }), async (req, res) => {
     const body = req.body ?? {}, r = open2("request", body.request);
     if (!r) return html(res, 400, door.hosted ? notice("Cette page a expir\xE9", "Relancez la connexion depuis votre assistant.") : notice("This page has expired", "Start the connection again from your assistant."));
-    for (const [ip, a] of attempts) if (a.since < now() - 600) attempts.delete(ip);
-    const from = sender(req.ip), mine = attempts.get(from) ?? { since: now(), n: 0 };
-    if (mine.n >= 10 && !(body.demo && door.demo)) return html(res, 429, consent(body.request, door.hosted ? "Trop d\u2019essais. Attendez dix minutes." : "Too many attempts. Wait ten minutes.", body));
-    attempts.set(from, mine);
+    const demo = Boolean(body.demo && door.demo), mine = counted(demo ? demos : attempts, sender(req.ip));
+    if (mine.n >= (demo ? 60 : 10)) return html(res, 429, consent(body.request, door.hosted ? "Trop d\u2019essais. Attendez dix minutes." : "Too many attempts. Wait ten minutes.", body));
     mine.n++;
     let grant;
     try {
@@ -70123,7 +70173,7 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
     } catch (e) {
       return html(res, 401, consent(body.request, e instanceof AcdError ? e.message : "Error", body));
     }
-    mine.n--;
+    if (!demo) mine.n--;
     door.entered?.(grant, r.client, req.ip);
     const to = new URL(r.redirectUri);
     to.searchParams.set("code", sign("code", { id: randomUUID(), clientId: r.clientId, redirectUri: r.redirectUri, challenge: r.challenge, grant }, 300));
@@ -70133,7 +70183,12 @@ function createHttpApp({ accessKey, secret, publicUrl }, { acd, access, createSe
   });
   const signedIn = (req, res, next) => {
     const token = /^Bearer (.+)$/i.exec(req.headers.authorization ?? "")?.[1]?.trim() ?? req.headers["x-api-key"];
-    const grant = token && (door.direct?.(token) ? {} : open2("access", token)?.grant);
+    let grant = token && open2("access", token)?.grant;
+    if (token && !grant && door.direct) {
+      const wrong = counted(wrongKeys, sender(req.ip));
+      if (wrong.n < 100 && door.direct(token)) grant = {};
+      else if (token.length < 100) wrong.n++;
+    }
     if (grant && door.active(grant)) {
       req.grant = grant;
       return next();
@@ -70446,8 +70501,15 @@ async function twoSteps(acd, { action, dossier: dossier2, payload, preview, conf
   }
   if (pending.get(confirmation2) !== mark) throw new AcdError("This code does not match these values, or was already used. Ask for a new preview.");
   pending.delete(confirmation2);
-  const result = await write();
-  const logged = await logWrite(acd.folder, { action, dossier: dossier2, payload });
+  await logWrite(acd.folder, { action, dossier: dossier2, status: "started", mark: mark.slice(0, 12), payload });
+  let result;
+  try {
+    result = await write();
+  } catch (e) {
+    await logWrite(acd.folder, { action, dossier: dossier2, status: "failed", error: e.message, mark: mark.slice(0, 12) });
+    throw e;
+  }
+  const logged = await logWrite(acd.folder, { action, dossier: dossier2, status: "written", mark: mark.slice(0, 12) });
   return { status: "WRITTEN", ...result, ...logged ? { log: "mcp-acd-writes.jsonl" } : {} };
 }
 var PAYMENT = { none: "R", card: "B", cheque: "C", cash: "E", lcr: "L", payment_order: "O", direct_debit: "P", transfer: "V" };
@@ -70487,7 +70549,7 @@ async function createEntries(acd, { dossier: dossier2, entries, confirmation: co
       const twin = there.find((x) => x.account === first.account && (e.piece && x.piece === e.piece && x.journal === e.journal || x.date === e.date && x.debit === first.debit && x.credit === first.credit));
       if (twin) warnings.push(`${where}: a similar line is already booked on ${twin.account}: ${twin.date}, journal ${twin.journal}, piece ${twin.piece || "none"}, debit ${twin.debit}, credit ${twin.credit}.`);
     }
-    preview.push({ journal: `${e.journal} ${journal?.Libelle ?? ""}`.trim(), date: e.date, piece: e.piece ?? "", label: e.label, lines: lines.map((l) => ({ account: l.account, name: l.name, debit: l.debit, credit: l.credit, ...l.label ? { label: l.label } : {}, ...l.vatCode ? { vatCode: l.vatCode } : {}, ...l.due ? { due: l.due } : {} })), total: round(debit) });
+    preview.push({ journal: `${e.journal} ${journal?.Libelle ?? ""}`.trim(), date: e.date, piece: e.piece ?? "", label: e.label, ...e.note ? { note: e.note } : {}, ...e.invoice ? { invoice: e.invoice } : {}, lines: lines.map((l) => ({ account: l.account, name: l.name, debit: l.debit, credit: l.credit, ...l.label ? { label: l.label } : {}, ...l.vatCode ? { vatCode: l.vatCode } : {}, ...l.due ? { due: l.due } : {} })), total: round(debit) });
     bodies.push({
       check: first && { ledger: first.ledger, account: first.account },
       year,
@@ -70568,20 +70630,22 @@ async function createAccount(acd, { dossier: dossier2, ledger: ledger2, code, na
   } });
 }
 async function writeOperation(acd, { operation, dossier: dossier2, params, query, body, confirmation: confirmation2, form, file: file2 }) {
-  const other = [query?.codeDossier, body?.CodeDossier].find((x) => x && dossier2 && x !== dossier2);
+  const own2 = (v) => Object.entries(v && typeof v === "object" ? v : {}).filter(([k]) => /^codedossier$/i.test(k)).flatMap(([, x]) => x);
+  const inPath = / \/v\d\/dossiers\/\{code\}/.test(operation) ? params?.code : void 0;
+  const other = [inPath, ...own2(query), ...own2(body)].find((x) => x && dossier2 && sameCode(x) !== sameCode(dossier2));
   if (other) throw new AcdError(`The request names client file ${other}, but ${dossier2} was asked for.`);
   return twoSteps(acd, {
     action: operation,
-    dossier: dossier2,
+    dossier: dossier2 ?? inPath,
     payload: { params, query, body, file: file2 },
     confirmation: confirmation2,
-    preview: { operation, meaning: CATALOG[operation].label, dossier: dossier2, params, query, body, ...file2 ? { file: file2.name } : {}, .../^DELETE/.test(operation) ? { warning: "This deletes data in ACD." } : {} },
+    preview: { operation, meaning: CATALOG[operation].label, dossier: dossier2 ?? inPath, params, query, body, ...file2 ? { file: file2.name } : {}, .../^DELETE/.test(operation) ? { warning: "This deletes data in ACD." } : {} },
     write: async () => ({ answer: await acd.call(operation, { dossier: dossier2, params, query, ...form ? { form: form() } : { body } }) })
   });
 }
 
 // server/index.js
-var VERSION = "0.3.3";
+var VERSION = "0.3.4";
 var MAX_ANSWER = 6e4;
 var compact = (key, value) => value === null || value === "" || (key === "debit" || key === "credit") && value === 0 || Array.isArray(value) && !value.length && key === "due" ? void 0 : value;
 var table = (list, columns2) => ({ columns: columns2, rows: list.map((x) => columns2.map((c) => x[c] ?? "")) });

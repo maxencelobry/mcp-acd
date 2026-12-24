@@ -6,6 +6,12 @@ import { AcdError } from './acd.js';
 
 const MAX = 25 * 1024 * 1024;
 
+/** Safe to save anywhere. A long name is cut before its extension: the extension decides which program opens it. */
+export const fileName = name => {
+  const s = String(name).replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, '_'), ext = /\.[a-z0-9]{1,5}$/i.exec(s)?.[0] ?? '';
+  return (s.slice(0, s.length - ext.length).slice(0, 110) + ext).toWellFormed();
+};
+
 async function root(folder) {
   if (!folder) throw new AcdError('No exchange folder: choose one in the settings (ACD_FOLDER), then restart.');
   await mkdir(folder, { recursive: true });
@@ -24,7 +30,7 @@ export async function readShared(folder, name) {
 }
 
 export async function saveShared(folder, name, bytes) {
-  const dir = await root(folder), clean = basename(String(name)).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^\.+/, '').slice(0, 120) || 'document';
+  const dir = await root(folder), clean = fileName(basename(String(name))).replace(/^\.+/, '').replace(/^(con|prn|aux|nul|com\d|lpt\d)(?=\.|$)/i, '_$1') || 'document';
   const ext = extname(clean), stem = clean.slice(0, clean.length - ext.length);
   for (let i = 0; i < 1000; i++) {
     const path = join(dir, i ? `${stem} (${i})${ext}` : clean);

@@ -1,5 +1,6 @@
 // What the reading tools work out from ACD. Nothing is estimated: every figure is a sum of balances or entry lines.
 import { AcdError } from './acd.js';
+import { TOTAL } from './rules.js';
 
 const Z = 'Z'.repeat(13);
 export const round = n => Math.round((Number(n) || 0) * 100) / 100;
@@ -200,11 +201,12 @@ export function openItems(lines, invoiceSide) {
   return [...parties].map(([account, ls]) => {
     let paid = -ls.filter(l => amount(l) < 0).reduce((t, l) => t + amount(l), 0);
     const invoices = [];
-    for (const l of ls.filter(x => amount(x) > 0).sort((x, y) => originalDate(x).localeCompare(originalDate(y)))) {
+    // Each date is read once: worked out at every comparison, a long ledger would hold up the shared server.
+    for (const { l, date } of ls.filter(x => amount(x) > 0).map(l => ({ l, date: originalDate(l) })).sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0))) {
       const used = Math.min(paid, amount(l));
       paid -= used;
       const left = round(amount(l) - used);
-      if (left > 0) invoices.push({ date: originalDate(l), piece: l.piece, label: l.label, amount: round(amount(l)), left, dueDate: l.dueDates[0] ?? null });
+      if (left > 0) invoices.push({ date, piece: l.piece, label: l.label, amount: round(amount(l)), left, dueDate: l.dueDates[0] ?? null });
     }
     return { account, name: ls[0].accountName, open: sum(invoices, f => f.left), advance: round(paid), invoices };
   });
@@ -270,7 +272,7 @@ export async function clientFiles(acd, search = '', limit = 50) {
     for (let offset = 0; offset < 20_000; offset += 500) {
       const p = await acd.call('GET /v2/dossiers', { query: { limit: 500, offset } });
       all.push(...cards(p.Resultats));
-      if (offset + 500 >= p.Pagination.Total) break;
+      if (offset + 500 >= (p[TOTAL] ?? p.Pagination.Total)) break;
     }
   } catch { all = cards(await acd.call('GET /v1/dossiers') ?? []); } // an older i-Suite has no v2
   const words = plain(search).split(/\s+/).filter(Boolean);

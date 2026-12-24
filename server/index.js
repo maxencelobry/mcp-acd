@@ -18,7 +18,7 @@ import { createHttpApp, readHttpConfig } from './http.js';
 import { readBrand, renderReport } from './report.js';
 import * as w from './writing.js';
 
-const VERSION = '0.3.3';
+const VERSION = '0.3.4';
 const MAX_ANSWER = 60_000;
 
 // Every character returned is paid for by the user, again at each turn of the conversation. So empty fields are dropped,

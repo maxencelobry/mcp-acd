@@ -159,4 +159,4 @@ Need help installing it in your firm? Contact [Maxence Lobry on LinkedIn](https:
 - **You may** use it for free in your firm, on as many client files as you want, read the code and change it.
 - **You may not** sell it, host it for others for a fee, or sell a product or a service built mostly on it, setup and support included.
 
-For anything else, [ask the author](https://github.com/maxencelobry/mcp-acd/issues). The small file review skill in [`directory/`](directory) stays under the plain MIT license.
+For anything else, [ask the author](https://github.com/maxencelobry/mcp-acd/issues).

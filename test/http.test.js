@@ -21,7 +21,7 @@ before(async () => {
 });
 function createHttpAppOn(acd, done) {
   let app;
-  const server = globalThis.process.getBuiltinModule('node:http').createServer((q, r) => app(q, r)).listen(0, '127.0.0.1', () => { url = `http://127.0.0.1:${server.address().port}`; app = createHttpApp({ accessKey: KEY, publicUrl: url }, { acd, createServer }); done(server); });
+  const server = globalThis.process.getBuiltinModule('node:http').createServer((q, r) => app(q, r)).listen(0, '127.0.0.1', () => { url = `http://127.0.0.1:${server.address().port}`; app = createHttpApp({ accessKey: KEY, publicUrl: url, returnTo: [BACK] }, { acd, createServer }); done(server); });
   return server;
 }
 after(() => http.close());
@@ -65,6 +65,17 @@ test('the full sign-in: register, access key, code, tokens, tools, refresh', asy
   const again = await (await fetch(`${url}/token`, form({ grant_type: 'refresh_token', client_id: client.client_id, refresh_token: t.refresh_token }))).json();
   await (await connect({ authorization: `Bearer ${again.access_token}` })).close();
   await assert.rejects(connect({ authorization: `Bearer ${t.refresh_token}` }), 'a refresh token opens nothing by itself');
+});
+
+test('sign-in goes back to known assistants only, and a wrong key typed in the assistant is not tried for ever', async () => {
+  assert.equal((await register({ redirect_uris: ['https://evil.test/cb'] })).error, 'invalid_client_metadata');
+  for (const u of ['https://claude.ai/api/mcp/auth_callback', 'http://localhost:4/cb']) assert.ok((await register({ redirect_uris: [u] })).client_id, u);
+  assert.deepEqual((await register({ redirect_uris: ['http://127.0.0.1:3/', 'https://vscode.dev/redirect'] })).redirect_uris, ['http://127.0.0.1:3/']);
+  for (let i = 0; i < 101; i++) await fetch(`${url}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${'x'.repeat(200)}`, 'x-forwarded-for': '7.7.7.9' } });
+  const ask = (key, ip) => fetch(`${url}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'x-forwarded-for': ip } }).then(r => r.status);
+  for (let i = 0; i < 100; i++) await ask(`wrong-${i}`, '7.7.7.7');
+  assert.equal(await ask(KEY, '7.7.7.7'), 401);
+  for (const ip of ['7.7.7.8', '7.7.7.9']) assert.notEqual(await ask(KEY, ip), 401);
 });
 
 test('a wrong key, a used code, a wrong verifier, another client or another address are refused', async () => {

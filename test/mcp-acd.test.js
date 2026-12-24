@@ -137,10 +137,23 @@ test('lettering takes lines that exist, balance and are free', async () => {
 test('only operations of the catalogue leave, and a path parameter cannot climb', async () => {
   const s = await start();
   for (const args of [{ operation: 'POST /v1/authentification/cles-api' }, { operation: 'GET /v1/dossiers/{code}', params: { code: '..' } }, { operation: 'POST /v1/compta/journal' }]) assert.ok((await s.call('read_operation', args)).error);
+  for (const code of ['A/../B', 'A\\B', 'A%2FB', 'A?x', 'A#x', 'A;x', ['A'], [['A']], { a: 1 }, 'A\nB']) assert.ok((await s.call('read_operation', { operation: 'GET /v1/dossiers/{code}', params: { code } })).error, JSON.stringify(code));
+  for (const x of [[['A']], { a: 1 }, [{ a: 1 }]]) assert.ok((await s.call('read_operation', { operation: 'GET /v1/compta/tiers', query: { codeDossier: x } })).error);
   assert.equal(s.sent.length, 0);
-  await s.call('read_operation', { operation: 'GET /v1/dossiers/{code}', params: { code: 'A/../B?x' } });
-  assert.ok(s.sent[0].url.endsWith('/v1/dossiers/A%2F..%2FB%3Fx'));
+  await s.call('read_operation', { operation: 'GET /v1/dossiers/{code}', params: { code: 'É 1' } });
+  assert.ok(s.sent[0].url.endsWith('/v1/dossiers/%C3%89%201'));
   assert.ok(!Object.keys(CATALOG).some(k => /authentification|sessions\/dossier$/.test(k) && CATALOG[k].write));
+});
+
+test('a write names one client file only, shows all it sends, and leaves a trace even when it fails', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'mcp-acd-')), s = await start({ env: { ACD_FOLDER: folder }, answers: { '/v1/compta/ecriture': ({ n }) => (n === 2 ? reply(400, { Message: 'date refusee' }) : reply(200, { codeRetour: 1 })) } });
+  for (const x of [{ params: { code: 'B' } }, { params: { code: 'A' }, query: { CodeDossier: 'B' } }, { params: { code: 'A' }, body: { codeDossier: 'B' } }]) assert.match((await s.call('write_operation', { operation: 'PATCH /v1/dossiers/{code}', dossier: 'A', ...x })).text, /names client file B/);
+  const entries = [invoice({ note: 'Une note', invoice: 'FA-9' }), invoice({ piece: 'F2' })], p = await s.call('create_entries', { entries });
+  assert.deepEqual([p.data.entries[0].note, p.data.entries[0].invoice], ['Une note', 'FA-9']);
+  assert.match((await s.call('create_entries', { entries, confirmation: p.data.confirmation })).text, /1 of 2 entries written/);
+  const log = (await readFile(join(folder, 'mcp-acd-writes.jsonl'), 'utf8')).trim().split('\n').map(x => JSON.parse(x));
+  assert.deepEqual(log.map(x => x.status), ['started', 'failed']);
+  assert.match(log[1].error, /1 of 2/);
 });
 
 test('files stay in the exchange folder', async () => {

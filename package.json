@@ -1,6 +1,6 @@
 {
   "name": "mcp-acd",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Unofficial MCP server for ACD (i-Suite Expert), the French accounting suite.",
   "type": "module",
   "bin": {
@@ -22,7 +22,7 @@
   "scripts": {
     "bundle": "esbuild server/index.js --bundle --platform=node --format=esm --target=node20 --legal-comments=none --outfile=dist/mcp-acd.mjs --banner:js=\"import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);\"",
     "test": "node --test test/mcp-acd.test.js test/http.test.js test/hosted.test.js",
-    "pack": "npm run bundle && npx -y @anthropic-ai/mcpb pack . mcp-acd.mcpb"
+    "pack": "npm run bundle && npx -y @anthropic-ai/mcpb@2.1.2 pack . mcp-acd.mcpb"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

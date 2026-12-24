@@ -15,6 +15,7 @@ import { BlockList, isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { clientFiles } from './accounting.js';
 import { AcdError, createClient, readConfig } from './acd.js';
+import { fileName } from './files.js';
 import { readRules, withRules } from './rules.js';
 
 const MINUTE = 60_000, MB = 1024 * 1024;
@@ -110,6 +111,9 @@ const maySee = (firm, url) => !firm.acd || firm.acd === placeOf(url);
 const rulesOfFirm = f => readRules({ blocked: f?.blocked, payroll: Boolean(f?.payroll), documents: f?.documents });
 const mayUse = (firm, ai) => !firm.only?.length || firm.only.includes(ai);
 
+/** A new code, and everyone signed in with the old one is out: for a lost computer, or someone who left the firm. */
+export const renewed = (firm, code) => ({ ...firm, code: codeHash(code), from: Date.now() });
+
 /** The list of firms, read again as soon as the file changes. Only a print of each code is in it. */
 export function readFirms(file) {
   let stamp = null, firms = [], said = false;
@@ -117,7 +121,12 @@ export function readFirms(file) {
     try { const s = statSync(file), seen = `${s.mtimeMs} ${s.size} ${s.ino}`; /* two changes can bear the same time */ if (seen !== stamp) { firms = JSON.parse(readFileSync(file, 'utf8')); stamp = seen; } said = false; } catch (e) { firms = []; stamp = null; if (!said) console.error(`mcp-acd: the list of firms cannot be read, nobody comes in (${e.code ?? 'not JSON'})`); said = true; }
     return firms;
   };
-  return { byCode: code => list().find(f => f.code === codeHash(code)), active: (id, url, ai) => list().some(f => f.id === id && !over(f) && (url === undefined || maySee(f, url)) && mayUse(f, ai)), brand: id => list().find(f => f.id === id)?.brand, rules: id => rulesOfFirm(list().find(f => f.id === id)) };
+  return { byCode: code => list().find(f => f.code === codeHash(code)), active: (id, url, ai, at = 0) => list().some(f => f.id === id && !over(f) && at >= (f.from ?? 0) && (url === undefined || maySee(f, url)) && mayUse(f, ai)), brand: id => list().find(f => f.id === id)?.brand, rules: id => {
+    const f = list().find(x => x.id === id);
+    // Removed, over, or a list that cannot be read: a question under way must not go on as if nothing were closed.
+    if (!f || over(f)) throw new AcdError('This access has been closed.');
+    return rulesOfFirm(f);
+  } };
 }
 
 // Where a sign-in may be sent back. Otherwise anyone could make a link to our own page and collect the access typed there.
@@ -160,22 +169,23 @@ const inFrench = m => (/must include the connection|address is not valid|must st
   : /not working properly|busy/.test(m) ? 'Votre ACD met trop de temps à répondre ou est surchargé. Réessayez dans quelques minutes.'
   : 'ACD ne répond pas à cette adresse. Vérifiez-la, et que votre ACD s’ouvre bien depuis l’extérieur du cabinet.');
 
-/** Safe to save anywhere. A long name is cut before its extension: the extension decides which program opens it. */
-export const fileName = name => {
-  const s = String(name).replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, '_'), ext = /\.[a-z0-9]{1,5}$/i.exec(s)?.[0] ?? '';
-  return (s.slice(0, s.length - ext.length).slice(0, 110) + ext).toWellFormed();
-};
-
 /** What http.js needs to know about this mode. `send` is replaced in the tests. */
 export function hostedAccess({ firms, demo }, { send = publicFetch, patience = 25_000, deadline = 180_000, queue = 30_000, log = console.log } = {}) {
   // Anyone may try the invented books of ACD_DEMO_URL without a code. They share one "firm", which reaches nothing else
   // and leaves at least half of the places to the real ones.
   const DEMO = { firm: 'demo', url: demo, user: 'demo', password: 'demo' };
-  const active = (id, url, ai) => (id === 'demo' ? Boolean(demo) && (url === undefined || url === demo) : firms.active(id, url, ai));
-  const connect = grant => withRules(createClient({ ...readConfig(settings(grant)), write: false, folder: '', again: 'Tell the user to disconnect ACD in this assistant’s connectors, then connect it again with the current access.' }, { fetch: send }), () => firms.rules?.(grant.firm) ?? readRules({ payroll: false }));
+  const active = (id, url, ai, at) => (id === 'demo' ? Boolean(demo) && (url === undefined || url === demo) : firms.active(id, url, ai, at));
+  /** `live.at` is the latest sign-in with this access: after a new code, a question of the old one stops halfway. */
+  const connect = (grant, live = grant) => withRules(createClient({ ...readConfig(settings(grant)), write: false, folder: '', again: 'Tell the user to disconnect ACD in this assistant’s connectors, then connect it again with the current access.' }, { fetch: send }), () => {
+    if (!active(grant.firm, grant.url, grant.ai, live.at)) throw new AcdError('This access has been closed.');
+    return rulesNow(grant.firm);
+  });
+  const rulesNow = firm => (firm !== 'demo' && firms.rules?.(firm)) || readRules({ payroll: false });
+  // A file made before a client file was closed may hold it.
+  const rulesMark = firm => { const r = rulesNow(firm); return JSON.stringify([[...r.blocked], r.payroll, r.documents]); };
   const say = (firm, event) => log(`firm=${firm} ${event}`);
   const idOf = g => sha(JSON.stringify([g.firm, g.ai, g.url, g.key, g.user, g.password]));
-  const clients = new Map(), files = new Map(), calls = new Map(), inside = new Map(), used = new Map(), readFor = new Map(), waiting = new Map();
+  const clients = new Map(), files = new Map(), calls = new Map(), inside = new Map(), used = new Map(), readFor = new Map(), heldFor = new Map(), waiting = new Map();
   let hour = Math.floor(Date.now() / (60 * MINUTE));
   let everyone = 0, read = 0, held = 0;
   /** A place for one request, or null when the firm or the server has too many. It bounds its time and what it reads. */
@@ -200,8 +210,10 @@ export function hostedAccess({ firms, demo }, { send = publicFetch, patience = 2
       weigh(values) {
         if (ended) throw new AcdError('This question was stopped.');
         weight += values; held += values;
-        if (weight > 5_000_000) throw new AcdError('This reads too much at once. Ask for one client file, or a shorter period.');
-        if (held > 7_000_000) throw new AcdError('The server is busy. Try again in a moment.');
+        heldFor.set(firm, (heldFor.get(firm) ?? 0) + values);
+        if (weight > 4_500_000) throw new AcdError('This reads too much at once. Ask for one client file, or a shorter period.');
+        // One firm, or the public demo, never takes all of it: there is always room left for the others.
+        if (held > 7_000_000 || heldFor.get(firm) > (firm === 'demo' ? 2_500_000 : 5_500_000)) throw new AcdError('The server is busy. Try again in a moment.');
       },
       end() {
         if (ended) return;
@@ -210,6 +222,7 @@ export function hostedAccess({ firms, demo }, { send = publicFetch, patience = 2
         stop.abort();
         everyone--; read -= mine; held -= weight;
         less(readFor, firm, mine);
+        less(heldFor, firm, weight);
         less(inside, firm, 1);
       },
     };
@@ -252,7 +265,7 @@ export function hostedAccess({ firms, demo }, { send = publicFetch, patience = 2
       const ai = aiOf(back);
       if (!mayUse(firm, ai)) throw new AcdError(`Votre cabinet n’a pas autorisé ${AIS[ai]}. Il accepte seulement : ${firm.only.map(x => AIS[x]).join(', ')}.`);
       const text = k => String(body[k] ?? '').trim().slice(0, 500), byKey = body.way !== 'user';
-      const grant = { firm: firm.id, ai, url: (/https?:\/\/[^\s<>"«»]+/i.exec(text('url'))?.[0] ?? text('url')).replace(/^http:/i, 'https:'), ...(byKey ? { key: text('key') } : { user: text('user'), password: String(body.password ?? '').slice(0, 500) }) };
+      const grant = { firm: firm.id, at: Date.now(), ai, url: (/https?:\/\/[^\s<>"«»]+/i.exec(text('url'))?.[0] ?? text('url')).replace(/^http:/i, 'https:'), ...(byKey ? { key: text('key') } : { user: text('user'), password: String(body.password ?? '').slice(0, 500) }) };
       if (!maySee(firm, grant.url) && placeOf(grant.url)) throw new AcdError('Ce code est réservé à l’adresse ACD de votre cabinet. Vérifiez l’adresse, ou écrivez-nous si elle a changé.');
       const t = tooOften(firm.id) ? null : task(firm.id, patience);
       if (!t) throw new AcdError('Trop de demandes en même temps. Réessayez dans un instant.');
@@ -266,7 +279,7 @@ export function hostedAccess({ firms, demo }, { send = publicFetch, patience = 2
       clients.delete(idOf(grant)); // it may still hold a refusal that ACD has just lifted
       return grant;
     },
-    active: grant => Boolean(grant?.firm) && active(grant.firm, grant.url, grant.ai),
+    active: grant => Boolean(grant?.firm) && active(grant.firm, grant.url, grant.ai, grant.at),
     /** One line in the technical log when a firm connects: which one, from which assistant and address. No books in it. */
     entered: (grant, client, ip) => say(grant.firm, `connected with="${String(client).replace(/[^\p{L}\p{N} .()-]/gu, '').slice(0, 40)}" access=${grant.key ? 'key' : 'user'} ip=${ip}`),
     /** One client per access, kept while it is used, so that its calls to ACD still leave one at a time. */
@@ -275,18 +288,19 @@ export function hostedAccess({ firms, demo }, { send = publicFetch, patience = 2
       let c = clients.get(id);
       if (!c) {
         if (clients.size >= 500) clients.delete(clients.keys().next().value);
-        const acd = connect(grant);
-        clients.set(id, c = { acd: { ...acd, readOnly: true, get firm() { return firms.brand?.(grant.firm); }, keepFile: (name, bytes) => {
+        const live = { at: grant.at }, acd = connect(grant, live);
+        clients.set(id, c = { live, acd: { ...acd, readOnly: true, get firm() { return firms.brand?.(grant.firm); }, keepFile: (name, bytes) => {
           drop();
           const size = Buffer.byteLength(bytes);
           let total = size, own = size; for (const f of files.values()) { total += f.size; if (f.firm === grant.firm) own += f.size; }
           if (own > 30 * MB || total > 80 * MB) throw new AcdError('Too many files are waiting to be downloaded. Try again in a few minutes.');
           const key = randomBytes(24).toString('base64url');
-          files.set(key, { firm: grant.firm, ai: grant.ai, url: grant.url, name: fileName(name), bytes, size, until: Date.now() + 15 * MINUTE });
+          files.set(key, { firm: grant.firm, at: live.at, rules: rulesMark(grant.firm), ai: grant.ai, url: grant.url, name: fileName(name), bytes, size, until: Date.now() + 15 * MINUTE });
           return { download: `${publicUrl}/files/${key}`, linkWorksFor: '15 minutes' };
         } } });
       }
       c.used = Date.now();
+      if (grant.at > (c.live.at ?? 0)) c.live.at = grant.at;
       return t ? within(c.acd, t) : c.acd;
     },
     task: (grant, gone) => placeFor(grant.firm, gone),
@@ -295,6 +309,6 @@ export function hostedAccess({ firms, demo }, { send = publicFetch, patience = 2
       used.set(grant.firm, (used.get(grant.firm) ?? 0) + 1);
       return tooOften(grant.firm);
     },
-    file: async key => { const f = files.get(key); if (!f || f.until < Date.now() || !active(f.firm, f.url, f.ai)) throw new AcdError('expired'); return f; },
+    file: async key => { const f = files.get(key); if (!f || f.until < Date.now() || !active(f.firm, f.url, f.ai, f.at) || f.rules !== rulesMark(f.firm)) throw new AcdError('expired'); return f; },
   };
 }

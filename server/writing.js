@@ -5,6 +5,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { AcdError, CATALOG } from './acd.js';
 import { day, fiscalYears, LEDGERS, ledgerLines, round } from './accounting.js';
 import { logWrite } from './files.js';
+import { sameCode } from './rules.js';
 
 const pending = new Map();
 const digest = x => createHash('sha256').update(JSON.stringify(x)).digest('hex');
@@ -21,8 +22,11 @@ export async function twoSteps(acd, { action, dossier, payload, preview, confirm
   }
   if (pending.get(confirmation) !== mark) throw new AcdError('This code does not match these values, or was already used. Ask for a new preview.');
   pending.delete(confirmation);
-  const result = await write();
-  const logged = await logWrite(acd.folder, { action, dossier, payload });
+  // Noted before it leaves, then again with its outcome: a write cut halfway must leave a trace too.
+  await logWrite(acd.folder, { action, dossier, status: 'started', mark: mark.slice(0, 12), payload });
+  let result;
+  try { result = await write(); } catch (e) { await logWrite(acd.folder, { action, dossier, status: 'failed', error: e.message, mark: mark.slice(0, 12) }); throw e; }
+  const logged = await logWrite(acd.folder, { action, dossier, status: 'written', mark: mark.slice(0, 12) });
   return { status: 'WRITTEN', ...result, ...(logged ? { log: 'mcp-acd-writes.jsonl' } : {}) };
 }
 
@@ -65,7 +69,7 @@ export async function createEntries(acd, { dossier, entries, confirmation }) {
       const twin = there.find(x => x.account === first.account && ((e.piece && x.piece === e.piece && x.journal === e.journal) || (x.date === e.date && x.debit === first.debit && x.credit === first.credit)));
       if (twin) warnings.push(`${where}: a similar line is already booked on ${twin.account}: ${twin.date}, journal ${twin.journal}, piece ${twin.piece || 'none'}, debit ${twin.debit}, credit ${twin.credit}.`);
     }
-    preview.push({ journal: `${e.journal} ${journal?.Libelle ?? ''}`.trim(), date: e.date, piece: e.piece ?? '', label: e.label, lines: lines.map(l => ({ account: l.account, name: l.name, debit: l.debit, credit: l.credit, ...(l.label ? { label: l.label } : {}), ...(l.vatCode ? { vatCode: l.vatCode } : {}), ...(l.due ? { due: l.due } : {}) })), total: round(debit) });
+    preview.push({ journal: `${e.journal} ${journal?.Libelle ?? ''}`.trim(), date: e.date, piece: e.piece ?? '', label: e.label, ...(e.note ? { note: e.note } : {}), ...(e.invoice ? { invoice: e.invoice } : {}), lines: lines.map(l => ({ account: l.account, name: l.name, debit: l.debit, credit: l.credit, ...(l.label ? { label: l.label } : {}), ...(l.vatCode ? { vatCode: l.vatCode } : {}), ...(l.due ? { due: l.due } : {}) })), total: round(debit) });
     bodies.push({
       check: first && { ledger: first.ledger, account: first.account }, year,
       body: { Journal: e.journal, Mois: m, Annee: y, ...(e.note ? { Note: e.note } : {}), LignesEcriture: lines.map(l => ({
@@ -125,10 +129,12 @@ export async function createAccount(acd, { dossier, ledger, code, name, controlA
 
 export async function writeOperation(acd, { operation, dossier, params, query, body, confirmation, form, file }) {
   // The dossier named to the user must be the one written to.
-  const other = [query?.codeDossier, body?.CodeDossier].find(x => x && dossier && x !== dossier);
+  const own = v => Object.entries(v && typeof v === 'object' ? v : {}).filter(([k]) => /^codedossier$/i.test(k)).flatMap(([, x]) => x);
+  const inPath = / \/v\d\/dossiers\/\{code\}/.test(operation) ? params?.code : undefined;
+  const other = [inPath, ...own(query), ...own(body)].find(x => x && dossier && sameCode(x) !== sameCode(dossier));
   if (other) throw new AcdError(`The request names client file ${other}, but ${dossier} was asked for.`);
   return twoSteps(acd, {
-    action: operation, dossier, payload: { params, query, body, file }, confirmation, preview: { operation, meaning: CATALOG[operation].label, dossier, params, query, body, ...(file ? { file: file.name } : {}), ...(/^DELETE/.test(operation) ? { warning: 'This deletes data in ACD.' } : {}) },
+    action: operation, dossier: dossier ?? inPath, payload: { params, query, body, file }, confirmation, preview: { operation, meaning: CATALOG[operation].label, dossier: dossier ?? inPath, params, query, body, ...(file ? { file: file.name } : {}), ...(/^DELETE/.test(operation) ? { warning: 'This deletes data in ACD.' } : {}) },
     write: async () => ({ answer: await acd.call(operation, { dossier, params, query, ...(form ? { form: form() } : { body }) }) }),
   });
 }

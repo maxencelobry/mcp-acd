@@ -191,6 +191,8 @@ To put your name on the reports, set `ACD_FIRM_NAME`, `ACD_FIRM_LOGO` (the path 
 
 To cut everyone off, change `ACD_ACCESS_KEY` and restart.
 
+Sign-in only goes back to Claude, ChatGPT, Mistral, Copilot Studio, Cursor, or a program on the same computer. For another assistant, put its exact redirect address in `ACD_RETURN_TO`.
+
 </details>
 
 <details><summary>One server for several firms</summary>
@@ -203,10 +205,10 @@ ACD_SECRET=the-output-of-openssl-rand-base64-48
 ACD_FIRMS=/etc/mcp-acd/firms.json
 ```
 
-- `node scripts/firm.mjs firms.json add "Firm name"` prints the firm's access code, once. Add the firm's ACD address after the name, and the code opens that ACD only. Add a number of days, and it ends by itself, for a trial. `until <id> <days|always>` extends it, `brand <id> logo.png #1a5276` puts the firm's logo and colour on its reports, and `remove <id>` cuts it off at once.
+- `node scripts/firm.mjs firms.json add "Firm name"` prints the firm's access code, once. Add the firm's ACD address after the name, and the code opens that ACD only. Add a number of days, and it ends by itself, for a trial. `until <id> <days|always>` extends it, `renew <id>` gives a new code and signs everyone out, for a lost computer or someone who left. `brand <id> logo.png #1a5276` puts the firm's logo and colour on its reports, and `remove <id>` cuts it off at once.
 - `block <id> DURAND LEFEBVRE` closes client files whose owner refused: the assistant can neither open them nor see them in the list. With an API user, engagements, contacts, documents, payroll and the firm's own invoices close too, since ACD does not always say which client they belong to. `unblock` reopens.
 - `only <id> mistral copilot` accepts these assistants and cuts the others off. It goes by the address the sign-in returns to, so a program on the user's own computer counts as `local`, whichever it is. `only <id> all` lifts it.
-- Payroll files are closed until you type `payroll <id> on`. `documents <id> off` closes the documents.
+- Payroll files are closed until you type `payroll <id> on`. `documents <id> off` closes the documents. A payslip stored among the documents is a document: close both to keep them all away.
 - These rules apply from the next question. They do not take back what was already read.
 - Each person types the firm's code, the ACD address and an ACD access on the sign-in page. That access travels encrypted (AES-256-GCM) inside the assistant's token, and is never written to disk.
 - The server refuses private addresses and redirects, and only sends people back to known assistants.

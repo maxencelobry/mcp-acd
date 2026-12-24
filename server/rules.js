@@ -13,7 +13,21 @@ const LISTS = / \/v\d\/dossiers(\/filtrer)?$/;
 const SAFE = / \/v\d\/(compta\/|dossiers(\/|$)|exercices(\/|$)|utilisateurs$|sessions\/dossier$|cabinets$|collaborateurs$|activites$|formes_juridiques$|genres$|titres$|prestations$|relations\/types$|plannings\/feries\/)/;
 const closed = what => Object.assign(new AcdError(`The firm has closed ${what} to assistants. Do not look for it another way: say so, and that it can be read in ACD.`), { closed: true });
 
-const strings = (v, depth = 0) => (typeof v === 'string' || typeof v === 'number' ? [v] : v && typeof v === 'object' && depth < 4 ? Object.values(v).flatMap(x => strings(x, depth + 1)) : []);
+// What is buried too deep to be read is refused, never let through.
+const strings = (v, depth = 0) => {
+  if (typeof v === 'string' || typeof v === 'number') return [v];
+  if (!v || typeof v !== 'object') return [];
+  if (depth > 8) throw new AcdError('This request is nested too deep.');
+  return Object.values(v).flatMap(x => strings(x, depth + 1));
+};
+/** The values of every field whose name says it holds a client file, at any depth. */
+const filesNamed = (v, depth = 0) => {
+  if (!v || typeof v !== 'object') return [];
+  if (depth > 8) throw new AcdError('This request is nested too deep.');
+  return Object.entries(v).flatMap(([k, x]) => (/dossier/i.test(k) ? strings(x) : filesNamed(x, depth + 1)));
+};
+/** How many files a page is taken from: for this program only. Said to the assistant, it would betray the closed ones. */
+export const TOTAL = Symbol('total');
 
 /** The rules of a firm, from its settings. */
 export const readRules = ({ blocked = [], payroll = true, documents = true } = {}) => ({ blocked: new Set(blocked.map(sameCode).filter(Boolean)), payroll, documents });
@@ -37,15 +51,25 @@ export function withRules(acd, rulesOf) {
       if (!own || blocked.has(own)) throw closed('this client file');
     }
     // In the accounting itself, a journal or an account may well bear the same letters: only what names a file counts.
-    const books = / \/v\d\/compta\//.test(operation), byName = Object.entries(options.query ?? {}).filter(([k]) => /dossier/i.test(k)).map(([, v]) => v);
-    const named = [options.dossier, ...(books ? strings(byName) : strings([options.params, options.query, options.body]))];
+    const books = / \/v\d\/compta\//.test(operation), byName = filesNamed([options.query, options.body]);
+    const named = [options.dossier, ...(books ? byName : strings([options.params, options.query, options.body]))];
     if (!LISTS.test(operation) && named.some(isClosed)) throw closed('this client file');
+    // ACD may take another spelling for the same file, and what hangs from a file does not say whose it is: the file
+    // itself is read first, and has to give its code.
+    const inPath = operation !== 'GET /v1/dossiers/{code}' && / \/v\d\/dossiers\//.test(operation) ? ['code', 'codeDossier'].filter(name => operation.includes(`{${name}}`)).map(name => options.params?.[name]) : [];
+    if (!acd.singleFile && !LISTS.test(operation)) for (const code of new Set([...inPath, ...byName.filter(x => x !== '')])) {
+      const file = await acd.call('GET /v1/dossiers/{code}', { params: { code }, task: options.task });
+      if (!file?.Code || isClosed(file.Code)) throw closed('this client file');
+    }
     const answer = await acd.call(operation, { ...options, mayOpen: code => !isClosed(code) });
     if (!/ \/v\d\/dossiers/.test(operation)) return answer;
-    const about = x => [x?.Code, x?.CodeDossier].some(c => c && isClosed(c)), keep = list => list.filter(x => !about(x));
+    const about = x => [x?.Code, ...filesNamed(x)].some(c => c && isClosed(c)), keep = list => list.filter(x => !about(x));
     if (Array.isArray(answer)) return keep(answer);
-    if (Array.isArray(answer?.Resultats)) return { ...answer, Resultats: keep(answer.Resultats) };
-    if (about(answer)) throw closed('this client file');
+    if (Array.isArray(answer?.Resultats)) {
+      const { Pagination, ...rest } = answer, seen = (Number(options.query?.offset) || 0) + answer.Resultats.length;
+      return { ...rest, Resultats: keep(answer.Resultats), more: seen < Pagination?.Total, [TOTAL]: Pagination?.Total };
+    }
+    if (about(answer) || (operation === 'GET /v1/dossiers/{code}' && !answer?.Code)) throw closed('this client file');
     return answer;
   };
   return { ...acd, call, allows: operation => Object.hasOwn(CATALOG, operation) && !refusal(operation) };

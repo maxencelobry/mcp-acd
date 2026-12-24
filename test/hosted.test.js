@@ -10,7 +10,8 @@ import test, { after, before } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { aiOf, fileName, hostedAccess, isPublicAddress, mayGoBackTo, newCode, newFirm, publicFetch, publicLookup, readFirms, readHostedConfig } from '../server/hosted.js';
+import { fileName } from '../server/files.js';
+import { aiOf, hostedAccess, isPublicAddress, mayGoBackTo, newCode, newFirm, publicFetch, publicLookup, readFirms, readHostedConfig, renewed } from '../server/hosted.js';
 import { createHttpApp, sealer, sender } from '../server/http.js';
 import { createServer } from '../server/index.js';
 
@@ -465,6 +466,79 @@ test('a client file the firm closed is neither opened nor listed, however it is 
   await writeFile(list, JSON.stringify([{ ...firm, blocked: ['OPEN'] }]));
   await assert.rejects(c.call('GET /v1/compta/exercices', { dossier: 'OPEN' }), /closed/);
   assert.equal((await c.call('GET /v1/compta/exercices', { dossier: 'SECRET' })).length, 1);
+});
+
+test('no detour reaches a closed client file: lists in lists, other spellings, what hangs from it, or a silent ACD', async () => {
+  let silent = false;
+  const asked = [], acd = async (u, { method, body }) => {
+    const p = decodeURIComponent(new URL(u).pathname.replace('/cnx/api', ''));
+    asked.push(`${method} ${p}`);
+    if (p.endsWith('/authentification')) return answer({ UUID: 'u' });
+    if (p.endsWith('/sessions/dossier')) return answer(silent ? {} : { Code: method === 'POST' ? JSON.parse(body) : 'SECRET' });
+    if (/v2\/dossiers/.test(p)) return answer({ Resultats: [{ Code: 'OPEN' }, { Code: 'SECRET' }], Pagination: { Total: 2 } });
+    if (/^\/v1\/dossiers\/[^/]+$/.test(p)) return answer({ Code: p.endsWith('ALIAS') ? 'SECRET' : 'OPEN' });
+    return answer(p.endsWith('/relations') ? [{ Id: 1 }, { Id: 2, Dossier: { Code: 'SECRET', Nom: 'Refuse' } }] : [{ Id: 1 }]);
+  };
+  const list = join(dir, 'detour.json'), firm = { id: 'f' };
+  await writeFile(list, JSON.stringify([{ ...firm, blocked: ['SECRET'] }]));
+  const c = hostedAccess({ firms: readFirms(list) }, { send: acd }).acd({ firm: 'f', url: 'https://a.test/cnx', user: 'u', password: 'p' }, 'https://x.test');
+  const deep = n => (n ? [deep(n - 1)] : 'SECRET');
+  for (const [op, more] of [
+    ['GET /v1/compta/tiers', { dossier: 'OPEN', query: { codeDossier: [['SECRET']] } }], ['GET /v1/compta/tiers', { dossier: 'OPEN', query: { x: { codeDossier: 'SECRET' } } }],
+    ['GET /v1/compta/tiers', { dossier: 'OPEN', body: { a: { CodeDossier: 'secret' } } }], ['GET /v1/compta/tiers', { dossier: 'OPEN', query: { codeDossier: deep(30) } }],
+    ['GET /v1/compta/tiers', { dossier: 'OPEN', query: { codeDossier: 'ALIAS' } }], ['GET /v1/dossiers/{code}', { params: { code: ['SECRET'] } }], ['GET /v1/dossiers/{code}', { params: { code: 'ALIAS' } }], ['GET /v1/dossiers/{code}/relations', { params: { code: 'ALIAS' } }], ['GET /v1/dossiers/{code}/relations', { params: { code: 'x/../SECRET' } }],
+  ]) await assert.rejects(async () => c.call(op, more), /closed|nested|plain value|Invalid|invalid/, `${op} ${JSON.stringify(more)}`);
+  assert.ok(!asked.some(x => /relations|tiers/.test(x)), 'nothing of it was asked');
+  assert.equal((await c.call('GET /v1/dossiers/{code}/relations', { params: { code: 'OPEN' } })).length, 1);
+  // The number of files would say that some are hidden.
+  assert.deepEqual(JSON.parse(JSON.stringify(await c.call('GET /v2/dossiers'))), { Resultats: [{ Code: 'OPEN' }], more: false });
+  // Closed while it was already the file under way, then with an ACD that does not say which one it opened.
+  await writeFile(list, JSON.stringify([firm]));
+  await c.call('GET /v1/compta/tiers', { dossier: 'SECRET' });
+  silent = true;
+  await writeFile(list, JSON.stringify([{ ...firm, blocked: ['OTHER'] }]));
+  assert.equal((await c.call('GET /v1/compta/tiers', { dossier: 'SECRET' })).length, 1, 'ACD had said which one it was');
+  await assert.rejects(c.call('GET /v1/compta/tiers', { dossier: 'NEW' }), /does not say which client file/);
+  // A firm removed while a question is under way: the rules do not vanish with it.
+  await writeFile(list, '[]');
+  await assert.rejects(c.call('GET /v1/compta/tiers', { dossier: 'SECRET' }), /access has been closed/);
+});
+
+test('a renewed code signs everyone out, and the new one opens', async () => {
+  const t = await tokensFor(A), code = newCode();
+  await writeFile(file, JSON.stringify([renewed(a, code), b]));
+  await assert.rejects(connect(t.access_token));
+  assert.equal((await approve(await register(), A, '9.4.4.4')).status, 401);
+  await (await connect((await tokensFor({ ...A, code })).access_token)).close();
+  await writeFile(file, JSON.stringify([a, b]));
+});
+
+test('a file made before a closure, or under an old code, is not handed out any more', async () => {
+  const list = join(dir, 'links.json'), firm = { id: 'f' }, save = f => writeFile(list, JSON.stringify([f]));
+  await save(firm);
+  const access = hostedAccess({ firms: readFirms(list) }, { send: async () => answer({ Code: 'D' }) }), at = Date.now(), grant = { firm: 'f', at, url: 'https://a.test/cnx', key: 'k' }, c = access.acd(grant, 'https://x.test');
+  const keyOf = () => c.keepFile('a.txt', 'x').download.split('/').at(-1), first = keyOf();
+  assert.equal((await access.file(first)).name, 'a.txt');
+  await save({ ...firm, blocked: ['D'] });
+  await assert.rejects(access.file(first), /expired/);
+  await save(firm);
+  const second = keyOf();
+  await save({ ...firm, from: at + 1 });
+  await assert.rejects(access.file(second), /expired/);
+  await assert.rejects(c.call('GET /v1/compta/exercices'), /access has been closed/);
+  await access.acd({ ...grant, at: at + 5 }, 'https://x.test').call('GET /v1/compta/exercices');
+});
+
+test('the memory of decoded answers is shared out: one firm never holds it all', async () => {
+  const s = await crowded(async () => answer({})), place = async firm => s.access.task({ firm }, () => false), one = await place('a'), two = await place('a'), other = await place('b');
+  one.weigh(4_000_000);
+  assert.throws(() => two.weigh(2_000_000), /busy/);
+  other.weigh(900_000);
+  one.end(); two.end();
+  const again = await place('a');
+  again.weigh(4_000_000);
+  again.end(); other.end();
+  s.close();
 });
 
 test('a key for a closed client file opens nothing', async () => {
